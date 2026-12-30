@@ -367,13 +367,14 @@ test "fixed ASCII right-null padding, VarData u16/u32 bounds, headers, groups, a
     let g8_in: GroupSize8Encoding = GroupSize8Encoding {
         block_length: 32u16,
         num_in_group: 12u8,
-        num_groups: 1u8,
-        num_var_data_fields: 2u16,
-        reserved: 0x0044u16,
     }
     hw.write_group8_header(g8_in)
     let hwire: Vec<u8> = hw.into_vec()
     assert hwire.len() == SBE_MESSAGE_HEADER_LEN + SBE_GROUP_SIZE_LEN + SBE_GROUP_SIZE8_LEN
+    let g8_off: u64 = SBE_MESSAGE_HEADER_LEN + SBE_GROUP_SIZE_LEN
+    assert hwire[g8_off] == 0x20u8 && hwire[g8_off + 1] == 0x00u8
+    assert hwire[g8_off + 2] == 0u8 && hwire[g8_off + 3] == 0u8 && hwire[g8_off + 4] == 0u8
+    assert hwire[g8_off + 5] == 0u8 && hwire[g8_off + 6] == 0u8 && hwire[g8_off + 7] == 12u8
 
     let hr: SbeReader = SbeReader.new(hwire)
     assert hr.acting_block_length() == 0u16 && hr.acting_version() == 0u16
@@ -659,9 +660,6 @@ test "schema evolution skips unknown root and group-entry bytes, and rejects bom
     w1.write_group8_header(GroupSize8Encoding {
         block_length: MD_ENTRY_BLOCK_LENGTH + 8u16,
         num_in_group: md_expected.entries.len().to_u8(),
-        num_groups: 0u8,
-        num_var_data_fields: 0u16,
-        reserved: 0u16,
     })
     for entry in md_expected.entries {
         w1.write_opt_decimal64(entry.price)?
@@ -780,9 +778,6 @@ test "schema evolution skips unknown root and group-entry bytes, and rejects bom
     w_md_sg.write_group8_header(GroupSize8Encoding {
         block_length: MD_ENTRY_BLOCK_LENGTH - 1u16,
         num_in_group: 0u8,
-        num_groups: 0u8,
-        num_var_data_fields: 0u16,
-        reserved: 0u16,
     })
     assert (try decode_md_incremental_refresh(w_md_sg.into_vec())) == .Err(Error.BlockLengthTooSmall)
 
@@ -819,9 +814,9 @@ test "schema evolution skips unknown root and group-entry bytes, and rejects bom
     er_short[grp_off + 3] = 0u8
     assert (try decode_execution_report(er_short)) == .Err(Error.Truncated)
 
-    // MD group declaring 50 entries when only 3 present -> Truncated
+    // MD group declaring 50 entries at CME groupSize8Byte offset 7 when only 3 present -> Truncated
     let md_short: Vec<u8> = encode_md_incremental_refresh(md_expected)?
-    md_short[SBE_MESSAGE_HEADER_LEN + MD_BOOK_BLOCK_LENGTH.to_u64() + 2] = 50u8
+    md_short[SBE_MESSAGE_HEADER_LEN + MD_BOOK_BLOCK_LENGTH.to_u64() + 7] = 50u8
     assert (try decode_md_incremental_refresh(md_short)) == .Err(Error.Truncated)
 
     // VarData OOB length on NewOrderSingleSbe -> Truncated
@@ -830,6 +825,82 @@ test "schema evolution skips unknown root and group-entry bytes, and rejects bom
     nos_oob[vd_off] = 0xE8u8 // 1000 LE = 0x03E8
     nos_oob[vd_off + 1] = 0x03u8
     assert (try decode_new_order_single(nos_oob)) == .Err(Error.Truncated)
+}
+
+// =============================================================================
+// 4b. CME MDP 3.0 groupSize8Byte Exact Offset-7 Wire Vector & Reserved-Byte Rejection
+// =============================================================================
+
+test "CME MDP 3.0 groupSize8Byte offset-7 layout (53B single-entry vector) and nonzero reserved rejection" {
+    // Construct an exact 53-byte wire packet from raw CME MDP 3.0 bytes:
+    //   0..8:  FIX SBE v1.0 MessageHeader (blockLength=9, templateId=1, schemaId=1, version=1)
+    //   8..17: Root block (transact_time_ns=0x0102030405060708, match_event_indicator=0x81)
+    //  17..25: CME groupSize8Byte = 1C 00 00 00 00 00 00 01 (blockLength=28, 5 pad zeros, numInGroup=1 at offset 7)
+    //  25..53: Single 28-byte MDEntry
+    let raw: [u8; 53] = [
+        // MessageHeader (8B)
+        0x09u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8,
+        // Root block (9B): transact_time_ns LE + match_event_indicator
+        0x08u8, 0x07u8, 0x06u8, 0x05u8, 0x04u8, 0x03u8, 0x02u8, 0x01u8, 0x81u8,
+        // CME groupSize8Byte (8B): 1C 00 00 00 00 00 00 01
+        0x1Cu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        // MDEntry (28B):
+        //   price: mantissa=524750000000 (0x0000_007A_2D89_8F80), exponent=-7 (0xF9)
+        0x80u8, 0x8Fu8, 0x89u8, 0x2Du8, 0x7Au8, 0x00u8, 0x00u8, 0x00u8, 0xF9u8,
+        //   size=42 (0x2A), security_id=42001 (0xA411), rpt_seq=1001 (0x03E9), num_orders=7
+        0x2Au8, 0x00u8, 0x00u8, 0x00u8,
+        0x11u8, 0xA4u8, 0x00u8, 0x00u8,
+        0xE9u8, 0x03u8, 0x00u8, 0x00u8,
+        0x07u8, 0x00u8, 0x00u8, 0x00u8,
+        //   price_level=1, update_action=New(0), entry_type=Bid('0'=0x30)
+        0x01u8, 0x00u8, 0x30u8,
+    ]
+    assert raw.len() == 53
+
+    let decoded: MDIncrementalRefreshBook = decode_md_incremental_refresh(raw)?
+    assert decoded.transact_time_ns == 0x0102_0304_0506_0708u64
+    assert decoded.match_event_indicator == 0x81u8
+    assert decoded.entries.len() == 1
+    assert decoded.entries[0] == MDEntry {
+        price: .Some(Decimal64 { mantissa: 524_750_000_000i64, exponent: -7i8 }),
+        size: .Some(42i32),
+        security_id: 42001i32,
+        rpt_seq: 1001u32,
+        num_orders: .Some(7i32),
+        price_level: 1u8,
+        update_action: MDUpdateAction.New,
+        entry_type: MDEntryType.Bid,
+    }
+
+    // Re-encoding must produce the exact byte-for-byte identical 53-byte CME packet
+    let reencoded: Vec<u8> = encode_md_incremental_refresh(decoded)?
+    assert reencoded.len() == 53
+    for i in 0..53 {
+        assert reencoded[i] == raw[i]
+    }
+
+    // Nonzero byte at EVERY reserved offset 2..6 of groupSize8Byte (packet offsets 19..23)
+    // must be rejected cleanly with Error.InvalidHeader (both via template decoder and SbeReader)
+    for pad_off in 2..7 {
+        let corrupted: Vec<u8> = reencoded.clone()
+        corrupted[17 + pad_off] = 0x01u8
+        assert (try decode_md_incremental_refresh(corrupted)) == .Err(Error.InvalidHeader)
+        assert (try decode_sbe_message(corrupted)) == .Err(Error.InvalidHeader)
+
+        let gh_reader: SbeReader = SbeReader.new(corrupted[17..25])
+        assert (try gh_reader.read_group8_header()) == .Err(Error.InvalidHeader)
+    }
+
+    // Multi-byte nonzero reserved pattern (e.g., nested numGroups + numVarDataFields) -> InvalidHeader
+    let multi_bad: Vec<u8> = reencoded.clone()
+    multi_bad[19] = 0x02u8
+    multi_bad[23] = 0xFFu8
+    assert (try decode_md_incremental_refresh(multi_bad)) == .Err(Error.InvalidHeader)
+
+    // Truncated 7-byte groupSize8Byte header (even with nonzero reserved byte) -> Truncated
+    let trunc_gh: [u8; 7] = [0x1Cu8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8]
+    let trunc_r: SbeReader = SbeReader.new(trunc_gh)
+    assert (try trunc_r.read_group8_header()) == .Err(Error.Truncated)
 }
 
 // =============================================================================

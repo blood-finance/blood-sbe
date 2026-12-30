@@ -135,10 +135,19 @@ fn decode_md_incremental_refresh(wire: &[u8]) -> Result<MDIncrementalRefreshBook
     pos = root_end;
 
     let grp_block_len = read_u16_le(wire, &mut pos)?;
-    let num_in_group = read_u8(wire, &mut pos)?;
-    let _num_groups = read_u8(wire, &mut pos)?;
-    let _num_var_data = read_u16_le(wire, &mut pos)?;
-    let _reserved = read_u16_le(wire, &mut pos)?;
+    if wire.len() - pos < 6 {
+        return Err("truncated group header");
+    }
+    if wire[pos] != 0
+        || wire[pos + 1] != 0
+        || wire[pos + 2] != 0
+        || wire[pos + 3] != 0
+        || wire[pos + 4] != 0
+    {
+        return Err("invalid groupSize8Byte reserved bytes");
+    }
+    let num_in_group = wire[pos + 5];
+    pos += 6;
 
     if grp_block_len < MD_ENTRY_BLOCK_LENGTH {
         return Err("group block length too small");
@@ -209,11 +218,10 @@ fn build_sample_wire() -> Vec<u8> {
     w.extend_from_slice(&1_767_052_800_123_456_789u64.to_le_bytes());
     w.push(0x81u8);
 
+    // Official CME MDP 3.0 groupSize8Byte: u16 blockLength + 5 zero bytes + u8 numInGroup at offset 7
     w.extend_from_slice(&MD_ENTRY_BLOCK_LENGTH.to_le_bytes());
+    w.extend_from_slice(&[0u8; 5]);
     w.push(10u8);
-    w.push(0u8);
-    w.extend_from_slice(&0u16.to_le_bytes());
-    w.extend_from_slice(&0u16.to_le_bytes());
 
     for i in 0u64..10u64 {
         let is_bid = i < 5;
@@ -254,6 +262,7 @@ fn md_book_checksum(msg: &MDIncrementalRefreshBook) -> u64 {
 fn main() {
     let wire = build_sample_wire();
     assert_eq!(wire.len(), 305);
+    assert_eq!(&wire[17..25], &[0x1C, 0, 0, 0, 0, 0, 0, 10]);
     let check = decode_md_incremental_refresh(&wire).unwrap();
     let cksum = md_book_checksum(&check);
     assert_eq!(check.entries.len(), 10);

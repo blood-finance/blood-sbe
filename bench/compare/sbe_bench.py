@@ -16,7 +16,7 @@ U64_MASK = (1 << 64) - 1
 
 HDR_STRUCT = struct.Struct("<HHHH")
 ROOT_STRUCT = struct.Struct("<QB")
-GRP8_STRUCT = struct.Struct("<HBBHH")
+GRP8_STRUCT = struct.Struct("<H5sB")
 ENTRY_STRUCT = struct.Struct("<qbiiIiBBB")
 assert ENTRY_STRUCT.size == 28
 
@@ -30,7 +30,7 @@ def build_sample_wire() -> bytes:
         SBE_SCHEMA_VERSION,
     )
     out += ROOT_STRUCT.pack(1_767_052_800_123_456_789, 0x81)
-    out += GRP8_STRUCT.pack(MD_ENTRY_BLOCK_LENGTH, 10, 0, 0, 0)
+    out += GRP8_STRUCT.pack(MD_ENTRY_BLOCK_LENGTH, b"\x00\x00\x00\x00\x00", 10)
     for i in range(10):
         is_bid = i < 5
         level = (i + 1) if is_bid else (i - 4)
@@ -72,10 +72,10 @@ def decode_md_incremental_refresh(wire: bytes):
 
     if n - pos < 8:
         raise ValueError("truncated group header")
-    grp_block_len, num_in_group, _num_groups, _num_var_data, _reserved = GRP8_STRUCT.unpack_from(
-        wire, pos
-    )
+    grp_block_len, grp_reserved, num_in_group = GRP8_STRUCT.unpack_from(wire, pos)
     pos += 8
+    if grp_reserved != b"\x00\x00\x00\x00\x00":
+        raise ValueError("invalid groupSize8Byte reserved bytes")
     if grp_block_len < MD_ENTRY_BLOCK_LENGTH:
         raise ValueError("group block length too small")
     if n - pos < num_in_group * grp_block_len:
@@ -124,6 +124,7 @@ def md_book_checksum(msg) -> int:
 if __name__ == "__main__":
     wire = build_sample_wire()
     assert len(wire) == 305
+    assert wire[17:25] == bytes([0x1C, 0, 0, 0, 0, 0, 0, 10])
     decoded = decode_md_incremental_refresh(wire)
     cksum = md_book_checksum(decoded)
     assert len(decoded[2]) == 10

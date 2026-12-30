@@ -1,6 +1,6 @@
 # Contributing to `blood-sbe`
 
-`blood-sbe` is a zero-capability (`caps: []`) FIX Simple Binary Encoding (SBE v1.0 / v2.0 — CME MDP 3.0 & LMAX-style) wire codec, schema-evolution-safe reader/writer, and typed financial message library written in Blood.
+`blood-sbe` is a zero-capability (`caps: []`) FIX Simple Binary Encoding (FIX SBE v1.0 — CME MDP 3.0 `groupSize8Byte` & LMAX-style) wire codec, schema-evolution-safe reader/writer, and typed financial message library written in Blood.
 
 ## Non-Negotiable Invariants
 

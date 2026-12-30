@@ -95,6 +95,10 @@ pub fn bench_decode_md_book_10_entries(mut b: std.perf.Bencher) -> u64 {
         }
     }
     assert wire.len() == 305
+    // Verify official CME MDP 3.0 groupSize8Byte header: 1C 00 00 00 00 00 00 0A
+    assert wire[17] == 0x1Cu8 && wire[18] == 0u8
+    assert wire[19] == 0u8 && wire[20] == 0u8 && wire[21] == 0u8 && wire[22] == 0u8 && wire[23] == 0u8
+    assert wire[24] == 10u8
     match try decode_md_incremental_refresh(wire) {
         .Ok(check) => {
             assert md_book_checksum(check) == 1_767_058_047_748_467_318u64

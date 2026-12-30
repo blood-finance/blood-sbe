@@ -321,9 +321,6 @@ pub fn encode_md_incremental_refresh(msg: MDIncrementalRefreshBook) -> Vec<u8> f
     w.write_group8_header(GroupSize8Encoding {
         block_length: MD_ENTRY_BLOCK_LENGTH,
         num_in_group: n.to_u8(),
-        num_groups: 0u8,
-        num_var_data_fields: 0u16,
-        reserved: 0u16,
     })
     for entry in msg.entries {
         w.write_opt_decimal64(entry.price)?

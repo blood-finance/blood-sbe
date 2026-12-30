@@ -1,12 +1,13 @@
 namespace blood_sbe
 
-/// Byte length of the standard SBE `MessageHeader` (`blockLength`, `templateId`, `schemaId`, `version`).
+/// Byte length of the standard FIX SBE v1.0 `MessageHeader` (`blockLength`, `templateId`, `schemaId`, `version`).
 pub const SBE_MESSAGE_HEADER_LEN: u64 = 8
 
 /// Byte length of the standard 4-byte SBE `groupSizeEncoding` (`blockLength: u16`, `numInGroup: u16`).
 pub const SBE_GROUP_SIZE_LEN: u64 = 4
 
-/// Byte length of the CME MDP 3.0 8-byte `groupSize8Encoding`.
+/// Byte length of the CME MDP 3.0 8-byte `groupSize8Byte` header
+/// (`blockLength: u16` at offset 0, 5 zero reserved bytes at offsets `2..7`, `numInGroup: u8` at offset 7).
 pub const SBE_GROUP_SIZE8_LEN: u64 = 8
 
 /// Byte length of a wire-encoded composite `Decimal64` (`mantissa: i64` LE + `exponent: i8`).
@@ -49,6 +50,7 @@ pub enum Error {
     BlockLengthTooSmall
     GroupCountExceeded
     VarDataLengthExceeded
+    InvalidHeader
     InvalidEnumValue
     InvalidAscii
     InvalidUtf8
@@ -75,7 +77,7 @@ pub fn Decimal64.new(mantissa: i64, exponent: i8) -> Decimal64 fails { Error } {
     Decimal64 { mantissa, exponent }
 }
 
-/// Standard 8-byte little-endian SBE `MessageHeader`.
+/// Standard 8-byte little-endian FIX SBE v1.0 `MessageHeader`.
 @derive(Copy, Eq, Hash, Show)
 pub struct MessageHeader {
     pub block_length: u16
@@ -91,14 +93,13 @@ pub struct GroupSizeEncoding {
     pub num_in_group: u16
 }
 
-/// CME MDP 3.0 8-byte little-endian `groupSize8Encoding` header.
+/// CME MDP 3.0 8-byte little-endian `groupSize8Byte` header
+/// (`block_length: u16` at `0..2`, 5 zero reserved padding bytes at `2..7`,
+/// `num_in_group: u8` at offset `7`).
 @derive(Copy, Eq, Hash, Show)
 pub struct GroupSize8Encoding {
     pub block_length: u16
     pub num_in_group: u8
-    pub num_groups: u8
-    pub num_var_data_fields: u16
-    pub reserved: u16
 }
 
 /// Wire width of a `VarData` length prefix (`u16` or `u32`, little-endian).
@@ -337,7 +338,7 @@ pub fn SbeReader.read_fixed_ascii(mut r: SbeReader, width: u64) -> str fails { E
     std.bytes.to_str_ascii(raw[0..end]) catch { _ => fail Error.InvalidAscii }
 }
 
-/// Reads an 8-byte little-endian `MessageHeader` and records its acting block length and version.
+/// Reads an 8-byte little-endian FIX SBE v1.0 `MessageHeader` and records its acting block length and version.
 pub fn SbeReader.read_message_header(mut r: SbeReader) -> MessageHeader fails { Error } {
     let block_length: u16 = r.read_u16_le()?
     let template_id: u16 = r.read_u16_le()?
@@ -366,19 +367,20 @@ pub fn SbeReader.read_group_header(mut r: SbeReader) -> GroupSizeEncoding fails 
     }
 }
 
-/// Reads an 8-byte CME MDP 3.0 little-endian `GroupSize8Encoding`.
+/// Reads an 8-byte CME MDP 3.0 little-endian `groupSize8Byte` header
+/// (`block_length: u16` at `0..2`, 5 zero reserved bytes at `2..7`, `num_in_group: u8` at offset `7`).
+/// Rejects any non-zero byte in reserved offsets `2..7` with `Error.InvalidHeader`.
 pub fn SbeReader.read_group8_header(mut r: SbeReader) -> GroupSize8Encoding fails { Error } {
     let block_length: u16 = r.read_u16_le()?
-    let num_in_group: u8 = r.read_u8()?
-    let num_groups: u8 = r.read_u8()?
-    let num_var_data_fields: u16 = r.read_u16_le()?
-    let reserved: u16 = r.read_u16_le()?
+    let tail: [u8] = r.read_bytes(6)?
+    for i in 0..5 {
+        if tail[i] != 0u8 {
+            fail Error.InvalidHeader
+        }
+    }
     GroupSize8Encoding {
         block_length,
-        num_in_group,
-        num_groups,
-        num_var_data_fields,
-        reserved,
+        num_in_group: tail[5],
     }
 }
 
@@ -659,7 +661,7 @@ pub fn SbeWriter.write_fixed_ascii(mut w: SbeWriter, text: str, width: u64) fail
     w.write_zeros(width - n)
 }
 
-/// Writes an 8-byte little-endian `MessageHeader`.
+/// Writes an 8-byte little-endian FIX SBE v1.0 `MessageHeader`.
 pub fn SbeWriter.write_message_header(mut w: SbeWriter, hdr: MessageHeader) {
     w.write_u16_le(hdr.block_length)
     w.write_u16_le(hdr.template_id)
@@ -676,13 +678,12 @@ pub fn SbeWriter.write_group_header(mut w: SbeWriter, hdr: GroupSizeEncoding) fa
     w.write_u16_le(hdr.num_in_group)
 }
 
-/// Writes an 8-byte CME MDP 3.0 little-endian `GroupSize8Encoding`.
+/// Writes an 8-byte CME MDP 3.0 little-endian `groupSize8Byte` header
+/// (`block_length: u16` at `0..2`, 5 zero reserved bytes at `2..7`, `num_in_group: u8` at offset `7`).
 pub fn SbeWriter.write_group8_header(mut w: SbeWriter, hdr: GroupSize8Encoding) {
     w.write_u16_le(hdr.block_length)
+    w.write_zeros(5)
     w.write_u8(hdr.num_in_group)
-    w.write_u8(hdr.num_groups)
-    w.write_u16_le(hdr.num_var_data_fields)
-    w.write_u16_le(hdr.reserved)
 }
 
 /// Writes a length-prefixed `VarData` byte payload, bounded by `MAX_VAR_DATA_LEN`.

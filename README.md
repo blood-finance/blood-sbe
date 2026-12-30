@@ -1,6 +1,6 @@
 # `blood-sbe`
 
-> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict little-endian **FIX Simple Binary Encoding (SBE v1.0 / v2.0 — CME MDP 3.0 & LMAX-style)** wire codec, schema-evolution-safe reader/writer, exact integer `Decimal64`, and typed financial message templates. Not audited for production trading, market-data, or order-routing systems.
+> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict little-endian **FIX Simple Binary Encoding (FIX SBE v1.0 — 8-byte `MessageHeader`, standard 4-byte `groupSizeEncoding`, CME MDP 3.0 8-byte `groupSize8Byte`, and `VarData`)** wire codec, schema-evolution-safe reader/writer, exact integer `Decimal64`, and typed financial message templates. Not audited for production trading, market-data, or order-routing systems.
 
 **`blood-sbe`** is a zero-capability (`caps: []`), zero-float FIX Simple Binary Encoding (SBE) wire codec and typed financial message library written in [Blood](https://github.com/anomalyco/blood).
 
@@ -9,20 +9,20 @@
 | Axis | Verified Status (`Blood 0.0.26 #26b18274`, Apple M4 Max) |
 | :--- | :--- |
 | **Capability Isolation** | `caps: []` · zero production `needs {}` host services · zero floating-point arithmetic |
-| **Checks & Sanitizers** | `blood check --all-errors` · `0` lint findings (`{"lexicon": true}`) · **5/5** VM & `-O3` native · `--guard=underflow` · `--asan` |
-| **Timed VM Fuzzing** | `blood test --fuzz 5s` — **0 failures** (**532** cases, **28** corpus, **1,005** edges) |
-| **Mutation Testing** | [`blood-mutants`](https://github.com/jackrdye/blood-mutants) unfiltered: **97.65%** (**83/85** killed, **0 unviable**, **0 timeouts**) |
-| **Native `-O3` Speed** | `decode_md_book_10_entries` (305B, 10 entries): **103.5 ns** (vs. Rust `-O3` owned-`Vec` **115.5 ns** — **1.12x faster**, Python `struct` **1,821.7 ns** — **17.6x faster**; exact checksum `1767058047748467318`) — see [bench/compare](bench/compare/README.md) |
+| **Checks & Sanitizers** | `blood check --all-errors` · `0` lint findings (`{"lexicon": true}`) · **6/6** VM & `-O3` native · `--guard=underflow` · `--asan` |
+| **Timed VM Fuzzing** | `blood test --fuzz 5s` — **0 failures** (**593** cases, **30** corpus, **996** edges) |
+| **Mutation Testing** | [`blood-mutants`](https://github.com/jackrdye/blood-mutants) unfiltered: **97.70%** (**85/87** killed, **0 unviable**, **0 timeouts**) |
+| **Native `-O3` Speed** | `decode_md_book_10_entries` (305B, 10 entries): **86.61 ns** (vs. Rust `-O3` owned-`Vec` **116.3 ns** — **1.34x faster**, Python `struct` **1,864.3 ns** — **21.5x faster**; exact checksum `1767058047748467318`) — see [bench/compare](bench/compare/README.md) |
 
 ## Features (`v0.1.0`)
 
 - **Zero host capabilities (`caps: []`) & zero floats:** Pure deterministic binary wire codec declaring `caps: []` with zero production `needs {}` services and exact fixed-point `Decimal64 { mantissa: i64, exponent: i8 }` (`mantissa == i64.MIN` sentinel maps to `.None`).
-- **Core SBE v1.0 / v2.0 wire framing (`wire.blood`):**
-  - Little-endian `MessageHeader` (8B: `block_length`, `template_id`, `schema_id`, `version`), standard 4-byte `GroupSizeEncoding` (`u16 block_length + u16 num_in_group`), CME MDP 3.0 8-byte `GroupSize8Encoding` (`u16 block_length + u8 num_in_group + u8 num_groups + u16 num_var_data_fields + u16 reserved`), and `VarDataHeader` (`u16` or `u32` little-endian length prefix bounded by `MAX_VAR_DATA_LEN = 65_535`).
+- **Core FIX SBE v1.0 wire framing (`wire.blood`):**
+  - Little-endian FIX SBE v1.0 `MessageHeader` (8B: `block_length`, `template_id`, `schema_id`, `version`), standard 4-byte `GroupSizeEncoding` (`u16 block_length + u16 num_in_group`), CME MDP 3.0 8-byte `GroupSize8Encoding` (`groupSize8Byte`: `u16 block_length` at `0..2`, 5 zero-validated reserved padding bytes at `2..7`, `u8 num_in_group` at offset `7`; any non-zero reserved byte fails closed with `Error.InvalidHeader`), and `VarDataHeader` (`u16` or `u32` little-endian length prefix bounded by `MAX_VAR_DATA_LEN = 65_535`). *(FIX SBE v2.0 12-byte message headers are intentionally out of scope for `v0.1.0`.)*
   - Zero-allocation `Copy` `SbeReader` and `SbeWriter` covering all little-endian primitives (`u8`/`i8`, `u16`/`i16`, `u32`/`i32`, `u64`/`i64`), exact SBE null sentinels (`u8..u64::MAX`, `i8..i64::MIN` -> `Option<T>`, rejecting `.Some(NULL_*)` on write), right-null-padded printable fixed ASCII `char[N]`, and bounded UTF-8/raw `VarData`.
-  - **Forward & backward schema-evolution safety:** Tracks `acting_block_length` and `acting_version` (`has_field_in_version`), cleanly skipping unknown trailing root-block bytes (`hdr.block_length > known_block_length`) and unknown per-entry repeating-group bytes (`grp.block_length > known_entry_block_length`) while rejecting under-sized blocks (`BlockLengthTooSmall`), group count bombs (`num_in_group > MAX_GROUP_ENTRIES = 1024`), truncated buffers before pre-allocation, `VarData` OOB lengths, and trailing garbage in strict mode.
+  - **Forward & backward schema-evolution safety:** Tracks `acting_block_length` and `acting_version` (`has_field_in_version`), cleanly skipping unknown trailing root-block bytes (`hdr.block_length > known_block_length`) and unknown per-entry repeating-group bytes (`grp.block_length > known_entry_block_length`) while rejecting under-sized blocks (`BlockLengthTooSmall`), non-zero `groupSize8Byte` reserved bytes (`InvalidHeader`), group count bombs (`num_in_group > MAX_GROUP_ENTRIES = 1024`), truncated buffers before pre-allocation, `VarData` OOB lengths, and trailing garbage in strict mode.
 - **Realistic financial SBE templates (`templates.blood` — Schema ID `1`, Version `1`):**
-  - **Template `1` (`MDIncrementalRefreshBook`):** CME MDP 3.0-style market-data refresh with `GroupSize8Encoding` repeating group `NoMDEntries` (`price: Option<Decimal64>`, `size: Option<i32>`, `security_id`, `rpt_seq`, `num_orders: Option<i32>`, `price_level`, `MDUpdateAction`, `MDEntryType`).
+  - **Template `1` (`MDIncrementalRefreshBook`):** CME MDP 3.0-style market-data refresh with `GroupSize8Encoding` (`groupSize8Byte`) repeating group `NoMDEntries` (`price: Option<Decimal64>`, `size: Option<i32>`, `security_id`, `rpt_seq`, `num_orders: Option<i32>`, `price_level`, `MDUpdateAction`, `MDEntryType`).
   - **Template `2` (`NewOrderSingleSbe`):** 20-byte `cl_ord_id`, 12-byte `account`, `security_id`, `Side`, `OrdType`, `TimeInForce`, `order_qty`, optional `Decimal64` `price`, `transact_time_ns`, plus variable-length UTF-8 `text`.
   - **Template `3` (`ExecutionReportSbe`):** Full execution state with `GroupSizeEncoding` repeating group `NoFills` (`fill_px: Decimal64`, `fill_qty`, `fill_exec_id`) and variable-length UTF-8 `reject_reason`.
   - **Unified `SbeMessage` dispatch:** `encode_sbe_message`, `decode_sbe_message` (strict EOF), and `decode_sbe_message_with_options(wire, strict_trailing)` for multi-message stream scanning.
@@ -81,8 +81,8 @@ blood bench --samples 10 --min-ms 150
 
 | Benchmark | Sampled Median (`-O3`, `--samples 10 --min-ms 150`) | Peak RSS | Notes |
 | :--- | ---: | ---: | :--- |
-| `blood_sbe.bench_decode_md_book_10_entries` | **111.2 ns/iter** | 1.7 MiB | Full 305B 10-entry CME MDP 3.0 `MDIncrementalRefreshBook` decode (~8.99M msgs/sec, ~89.9M entries/sec) |
-| `blood_sbe.bench_roundtrip_execution_report` | **78.37 ns/iter** | 1.7 MiB | Full 3-fill `ExecutionReportSbe` encode + decode roundtrip (~12.76M roundtrips/sec) |
+| `blood_sbe.bench_decode_md_book_10_entries` | **86.54 ns/iter** | 1.7 MiB | Full 305B 10-entry CME MDP 3.0 `MDIncrementalRefreshBook` decode (`groupSize8Byte` offset-7 layout; ~11.56M msgs/sec, ~115.6M entries/sec) |
+| `blood_sbe.bench_roundtrip_execution_report` | **62.93 ns/iter** | 1.7 MiB | Full 3-fill `ExecutionReportSbe` encode + decode roundtrip (~15.89M roundtrips/sec) |
 
 See [bench/compare/README.md](bench/compare/README.md) for the reproducible Rust `-O3` and Python stdlib comparison harness, checksum parity verification, and fairness caveats.
 

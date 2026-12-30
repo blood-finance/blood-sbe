@@ -1,0 +1,623 @@
+namespace blood_sbe
+
+/// Canonical SBE schema identifier for `blood_sbe` financial templates.
+pub const SBE_SCHEMA_ID: u16 = 1u16
+
+/// Current SBE schema version implemented by `blood_sbe`.
+pub const SBE_SCHEMA_VERSION: u16 = 1u16
+
+/// SBE template ID for `MDIncrementalRefreshBook` (CME MDP 3.0 style).
+pub const TEMPLATE_MD_INCREMENTAL_REFRESH_BOOK: u16 = 1u16
+
+/// SBE template ID for `NewOrderSingleSbe`.
+pub const TEMPLATE_NEW_ORDER_SINGLE: u16 = 2u16
+
+/// SBE template ID for `ExecutionReportSbe`.
+pub const TEMPLATE_EXECUTION_REPORT: u16 = 3u16
+
+/// Fixed root block length for `MDIncrementalRefreshBook` (`u64` + `u8` = 9 bytes).
+pub const MD_BOOK_BLOCK_LENGTH: u16 = 9u16
+
+/// Fixed repeating-group entry block length for `NoMDEntries` (`9 + 4 + 4 + 4 + 4 + 1 + 1 + 1` = 28 bytes).
+pub const MD_ENTRY_BLOCK_LENGTH: u16 = 28u16
+
+/// Fixed root block length for `NewOrderSingleSbe` (`20 + 12 + 4 + 1 + 1 + 1 + 4 + 9 + 8` = 60 bytes).
+pub const NEW_ORDER_SINGLE_BLOCK_LENGTH: u16 = 60u16
+
+/// Fixed root block length for `ExecutionReportSbe` (`8 + 8 + 20 + 4 + 1 + 1 + 1 + 4 + 4 + 4 + 9 + 8` = 72 bytes).
+pub const EXECUTION_REPORT_BLOCK_LENGTH: u16 = 72u16
+
+/// Fixed repeating-group entry block length for `NoFills` (`9 + 4 + 8` = 21 bytes).
+pub const FILL_ENTRY_BLOCK_LENGTH: u16 = 21u16
+
+/// Fixed ASCII width of `cl_ord_id` (`20` bytes).
+pub const CL_ORD_ID_LEN: u64 = 20
+
+/// Fixed ASCII width of `account` (`12` bytes).
+pub const ACCOUNT_LEN: u64 = 12
+
+/// Market-data incremental book update action (`0 = New`, `1 = Change`, `2 = Delete`).
+@derive(Copy, Eq, Hash, Show)
+pub enum MDUpdateAction {
+    New
+    Change
+    Delete
+}
+
+/// Encodes `MDUpdateAction` to its 1-byte SBE wire tag.
+pub fn MDUpdateAction.to_wire(a: MDUpdateAction) -> u8 {
+    match a {
+        .New => 0u8
+        .Change => 1u8
+        .Delete => 2u8
+    }
+}
+
+/// Decodes `MDUpdateAction` from its 1-byte SBE wire tag.
+pub fn MDUpdateAction.from_wire(b: u8) -> MDUpdateAction fails { Error } {
+    match b {
+        0u8 => MDUpdateAction.New
+        1u8 => MDUpdateAction.Change
+        2u8 => MDUpdateAction.Delete
+        _ => fail Error.InvalidEnumValue
+    }
+}
+
+/// Market-data entry side (`'0' = Bid`, `'1' = Offer`, matching CME MDP 3.0 `MDEntryType`).
+@derive(Copy, Eq, Hash, Show)
+pub enum MDEntryType {
+    Bid
+    Offer
+}
+
+/// Encodes `MDEntryType` to its 1-byte ASCII wire tag (`'0'` / `'1'`).
+pub fn MDEntryType.to_wire(t: MDEntryType) -> u8 {
+    match t {
+        .Bid => '0'
+        .Offer => '1'
+    }
+}
+
+/// Decodes `MDEntryType` from its 1-byte ASCII wire tag (`'0'` / `'1'`).
+pub fn MDEntryType.from_wire(b: u8) -> MDEntryType fails { Error } {
+    match b {
+        '0' => MDEntryType.Bid
+        '1' => MDEntryType.Offer
+        _ => fail Error.InvalidEnumValue
+    }
+}
+
+/// Order side (`1 = Buy`, `2 = Sell`).
+@derive(Copy, Eq, Hash, Show)
+pub enum Side {
+    Buy
+    Sell
+}
+
+/// Encodes `Side` to its 1-byte SBE wire tag.
+pub fn Side.to_wire(s: Side) -> u8 {
+    match s {
+        .Buy => 1u8
+        .Sell => 2u8
+    }
+}
+
+/// Decodes `Side` from its 1-byte SBE wire tag.
+pub fn Side.from_wire(b: u8) -> Side fails { Error } {
+    match b {
+        1u8 => Side.Buy
+        2u8 => Side.Sell
+        _ => fail Error.InvalidEnumValue
+    }
+}
+
+/// Order type (`1 = Market`, `2 = Limit`).
+@derive(Copy, Eq, Hash, Show)
+pub enum OrdType {
+    Market
+    Limit
+}
+
+/// Encodes `OrdType` to its 1-byte SBE wire tag.
+pub fn OrdType.to_wire(t: OrdType) -> u8 {
+    match t {
+        .Market => 1u8
+        .Limit => 2u8
+    }
+}
+
+/// Decodes `OrdType` from its 1-byte SBE wire tag.
+pub fn OrdType.from_wire(b: u8) -> OrdType fails { Error } {
+    match b {
+        1u8 => OrdType.Market
+        2u8 => OrdType.Limit
+        _ => fail Error.InvalidEnumValue
+    }
+}
+
+/// Order time-in-force (`0 = Day`, `1 = Gtc`, `3 = Ioc`, `4 = Fok`).
+@derive(Copy, Eq, Hash, Show)
+pub enum TimeInForce {
+    Day
+    Gtc
+    Ioc
+    Fok
+}
+
+/// Encodes `TimeInForce` to its 1-byte SBE wire tag.
+pub fn TimeInForce.to_wire(t: TimeInForce) -> u8 {
+    match t {
+        .Day => 0u8
+        .Gtc => 1u8
+        .Ioc => 3u8
+        .Fok => 4u8
+    }
+}
+
+/// Decodes `TimeInForce` from its 1-byte SBE wire tag.
+pub fn TimeInForce.from_wire(b: u8) -> TimeInForce fails { Error } {
+    match b {
+        0u8 => TimeInForce.Day
+        1u8 => TimeInForce.Gtc
+        3u8 => TimeInForce.Ioc
+        4u8 => TimeInForce.Fok
+        _ => fail Error.InvalidEnumValue
+    }
+}
+
+/// Execution report event type (`'0' = New`, `'4' = Canceled`, `'8' = Rejected`, `'F' = Trade`).
+@derive(Copy, Eq, Hash, Show)
+pub enum ExecType {
+    New
+    Canceled
+    Trade
+    Rejected
+}
+
+/// Encodes `ExecType` to its 1-byte ASCII wire tag.
+pub fn ExecType.to_wire(e: ExecType) -> u8 {
+    match e {
+        .New => '0'
+        .Canceled => '4'
+        .Rejected => '8'
+        .Trade => 'F'
+    }
+}
+
+/// Decodes `ExecType` from its 1-byte ASCII wire tag.
+pub fn ExecType.from_wire(b: u8) -> ExecType fails { Error } {
+    match b {
+        '0' => ExecType.New
+        '4' => ExecType.Canceled
+        '8' => ExecType.Rejected
+        'F' => ExecType.Trade
+        _ => fail Error.InvalidEnumValue
+    }
+}
+
+/// Order lifecycle status (`'0' = New`, `'1' = PartiallyFilled`, `'2' = Filled`, `'4' = Canceled`, `'8' = Rejected`).
+@derive(Copy, Eq, Hash, Show)
+pub enum OrdStatus {
+    New
+    PartiallyFilled
+    Filled
+    Canceled
+    Rejected
+}
+
+/// Encodes `OrdStatus` to its 1-byte ASCII wire tag.
+pub fn OrdStatus.to_wire(s: OrdStatus) -> u8 {
+    match s {
+        .New => '0'
+        .PartiallyFilled => '1'
+        .Filled => '2'
+        .Canceled => '4'
+        .Rejected => '8'
+    }
+}
+
+/// Decodes `OrdStatus` from its 1-byte ASCII wire tag.
+pub fn OrdStatus.from_wire(b: u8) -> OrdStatus fails { Error } {
+    match b {
+        '0' => OrdStatus.New
+        '1' => OrdStatus.PartiallyFilled
+        '2' => OrdStatus.Filled
+        '4' => OrdStatus.Canceled
+        '8' => OrdStatus.Rejected
+        _ => fail Error.InvalidEnumValue
+    }
+}
+
+/// Single level-2 book update entry in `MDIncrementalRefreshBook.entries` (`NoMDEntries`).
+@derive(Copy, Eq, Hash, Show)
+pub struct MDEntry {
+    pub price: Option<Decimal64>
+    pub size: Option<i32>
+    pub security_id: i32
+    pub rpt_seq: u32
+    pub num_orders: Option<i32>
+    pub price_level: u8
+    pub update_action: MDUpdateAction
+    pub entry_type: MDEntryType
+}
+
+/// Template `1`: CME MDP 3.0-style `MDIncrementalRefreshBook`.
+@derive(Eq, Show)
+pub struct MDIncrementalRefreshBook {
+    pub transact_time_ns: u64
+    pub match_event_indicator: u8
+    pub entries: Vec<MDEntry>
+}
+
+/// Template `2`: Binary SBE `NewOrderSingleSbe` with fixed ASCII fields and `VarData` text.
+@derive(Eq, Show)
+pub struct NewOrderSingleSbe {
+    pub cl_ord_id: str
+    pub account: str
+    pub security_id: i32
+    pub side: Side
+    pub ord_type: OrdType
+    pub time_in_force: TimeInForce
+    pub order_qty: u32
+    pub price: Option<Decimal64>
+    pub transact_time_ns: u64
+    pub text: str
+}
+
+/// Single fill breakdown entry inside `ExecutionReportSbe.fills` (`NoFills`).
+@derive(Copy, Eq, Hash, Show)
+pub struct FillEntry {
+    pub fill_px: Decimal64
+    pub fill_qty: u32
+    pub fill_exec_id: u64
+}
+
+/// Template `3`: Binary SBE `ExecutionReportSbe` with repeating `NoFills` group and `VarData` reject reason.
+@derive(Eq, Show)
+pub struct ExecutionReportSbe {
+    pub order_id: u64
+    pub exec_id: u64
+    pub cl_ord_id: str
+    pub security_id: i32
+    pub side: Side
+    pub exec_type: ExecType
+    pub ord_status: OrdStatus
+    pub last_qty: u32
+    pub leaves_qty: u32
+    pub cum_qty: u32
+    pub last_px: Option<Decimal64>
+    pub transact_time_ns: u64
+    pub fills: Vec<FillEntry>
+    pub reject_reason: str
+}
+
+/// Unified typed SBE message envelope dispatched by `schema_id` and `template_id`.
+@derive(Eq, Show)
+pub enum SbeMessage {
+    MDIncrementalRefreshBook(MDIncrementalRefreshBook)
+    NewOrderSingle(NewOrderSingleSbe)
+    ExecutionReport(ExecutionReportSbe)
+}
+
+/// Encodes Template `1` (`MDIncrementalRefreshBook`) to little-endian SBE wire bytes.
+pub fn encode_md_incremental_refresh(msg: MDIncrementalRefreshBook) -> Vec<u8> fails { Error } {
+    let n: u64 = msg.entries.len()
+    if n > 255 {
+        fail Error.GroupCountExceeded
+    }
+    let cap: u64 = SBE_MESSAGE_HEADER_LEN
+        + MD_BOOK_BLOCK_LENGTH.to_u64()
+        + SBE_GROUP_SIZE8_LEN
+        + n * MD_ENTRY_BLOCK_LENGTH.to_u64()
+    let w: SbeWriter = SbeWriter.with_capacity(cap)
+    w.write_message_header(MessageHeader {
+        block_length: MD_BOOK_BLOCK_LENGTH,
+        template_id: TEMPLATE_MD_INCREMENTAL_REFRESH_BOOK,
+        schema_id: SBE_SCHEMA_ID,
+        version: SBE_SCHEMA_VERSION,
+    })
+    w.write_u64_le(msg.transact_time_ns)
+    w.write_u8(msg.match_event_indicator)
+    w.write_group8_header(GroupSize8Encoding {
+        block_length: MD_ENTRY_BLOCK_LENGTH,
+        num_in_group: n.to_u8(),
+        num_groups: 0u8,
+        num_var_data_fields: 0u16,
+        reserved: 0u16,
+    })
+    for entry in msg.entries {
+        w.write_opt_decimal64(entry.price)?
+        w.write_opt_i32_le(entry.size)?
+        w.write_i32_le(entry.security_id)
+        w.write_u32_le(entry.rpt_seq)
+        w.write_opt_i32_le(entry.num_orders)?
+        w.write_u8(entry.price_level)
+        w.write_u8(entry.update_action.to_wire())
+        w.write_u8(entry.entry_type.to_wire())
+    }
+    w.into_vec()
+}
+
+priv fn decode_md_body(mut r: SbeReader, hdr: MessageHeader) -> MDIncrementalRefreshBook fails { Error } {
+    let root_end: u64 = r.enter_block(hdr.block_length, MD_BOOK_BLOCK_LENGTH)?
+    let transact_time_ns: u64 = r.read_u64_le()?
+    let match_event_indicator: u8 = r.read_u8()?
+    r.finish_block(root_end)?
+
+    let grp: GroupSize8Encoding = r.read_group8_header()?
+    if grp.block_length < MD_ENTRY_BLOCK_LENGTH {
+        fail Error.BlockLengthTooSmall
+    }
+    let count: u64 = grp.num_in_group.to_u64()
+    let entry_width: u64 = grp.block_length.to_u64()
+    let needed: u64 = count * entry_width
+    if r.remaining() < needed {
+        fail Error.Truncated
+    }
+    let entries: Vec<MDEntry> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let entry_end: u64 = r.pos() + entry_width
+        let price: Option<Decimal64> = r.read_opt_decimal64()?
+        let size: Option<i32> = r.read_opt_i32_le()?
+        let security_id: i32 = r.read_i32_le()?
+        let rpt_seq: u32 = r.read_u32_le()?
+        let num_orders: Option<i32> = r.read_opt_i32_le()?
+        let price_level: u8 = r.read_u8()?
+        let update_action: MDUpdateAction = MDUpdateAction.from_wire(r.read_u8()?)?
+        let entry_type: MDEntryType = MDEntryType.from_wire(r.read_u8()?)?
+        r.finish_block(entry_end)?
+        entries.push(MDEntry {
+            price,
+            size,
+            security_id,
+            rpt_seq,
+            num_orders,
+            price_level,
+            update_action,
+            entry_type,
+        })
+    }
+    MDIncrementalRefreshBook {
+        transact_time_ns,
+        match_event_indicator,
+        entries,
+    }
+}
+
+/// Decodes Template `1` (`MDIncrementalRefreshBook`) in strict framing mode (rejects trailing bytes).
+pub fn decode_md_incremental_refresh(wire: [u8]) -> MDIncrementalRefreshBook fails { Error } {
+    let r: SbeReader = SbeReader.new(wire)
+    let hdr: MessageHeader = r.read_message_header()?
+    if hdr.schema_id != SBE_SCHEMA_ID {
+        fail Error.SchemaMismatch
+    }
+    if hdr.template_id != TEMPLATE_MD_INCREMENTAL_REFRESH_BOOK {
+        fail Error.UnknownTemplate
+    }
+    let msg: MDIncrementalRefreshBook = decode_md_body(mut r, hdr)?
+    r.ensure_eof()?
+    msg
+}
+
+/// Encodes Template `2` (`NewOrderSingleSbe`) to little-endian SBE wire bytes.
+pub fn encode_new_order_single(msg: NewOrderSingleSbe) -> Vec<u8> fails { Error } {
+    let cap: u64 = SBE_MESSAGE_HEADER_LEN
+        + NEW_ORDER_SINGLE_BLOCK_LENGTH.to_u64()
+        + 2
+        + msg.text.len()
+    let w: SbeWriter = SbeWriter.with_capacity(cap)
+    w.write_message_header(MessageHeader {
+        block_length: NEW_ORDER_SINGLE_BLOCK_LENGTH,
+        template_id: TEMPLATE_NEW_ORDER_SINGLE,
+        schema_id: SBE_SCHEMA_ID,
+        version: SBE_SCHEMA_VERSION,
+    })
+    w.write_fixed_ascii(msg.cl_ord_id, CL_ORD_ID_LEN)?
+    w.write_fixed_ascii(msg.account, ACCOUNT_LEN)?
+    w.write_i32_le(msg.security_id)
+    w.write_u8(msg.side.to_wire())
+    w.write_u8(msg.ord_type.to_wire())
+    w.write_u8(msg.time_in_force.to_wire())
+    w.write_u32_le(msg.order_qty)
+    w.write_opt_decimal64(msg.price)?
+    w.write_u64_le(msg.transact_time_ns)
+    w.write_var_data_str(VarDataLengthWidth.U16, msg.text)?
+    w.into_vec()
+}
+
+priv fn decode_nos_body(mut r: SbeReader, hdr: MessageHeader) -> NewOrderSingleSbe fails { Error } {
+    let root_end: u64 = r.enter_block(hdr.block_length, NEW_ORDER_SINGLE_BLOCK_LENGTH)?
+    let cl_ord_id: str = r.read_fixed_ascii(CL_ORD_ID_LEN)?
+    let account: str = r.read_fixed_ascii(ACCOUNT_LEN)?
+    let security_id: i32 = r.read_i32_le()?
+    let side: Side = Side.from_wire(r.read_u8()?)?
+    let ord_type: OrdType = OrdType.from_wire(r.read_u8()?)?
+    let time_in_force: TimeInForce = TimeInForce.from_wire(r.read_u8()?)?
+    let order_qty: u32 = r.read_u32_le()?
+    let price: Option<Decimal64> = r.read_opt_decimal64()?
+    let transact_time_ns: u64 = r.read_u64_le()?
+    r.finish_block(root_end)?
+    let text: str = r.read_var_data_str(VarDataLengthWidth.U16)?
+    NewOrderSingleSbe {
+        cl_ord_id,
+        account,
+        security_id,
+        side,
+        ord_type,
+        time_in_force,
+        order_qty,
+        price,
+        transact_time_ns,
+        text,
+    }
+}
+
+/// Decodes Template `2` (`NewOrderSingleSbe`) in strict framing mode (rejects trailing bytes).
+pub fn decode_new_order_single(wire: [u8]) -> NewOrderSingleSbe fails { Error } {
+    let r: SbeReader = SbeReader.new(wire)
+    let hdr: MessageHeader = r.read_message_header()?
+    if hdr.schema_id != SBE_SCHEMA_ID {
+        fail Error.SchemaMismatch
+    }
+    if hdr.template_id != TEMPLATE_NEW_ORDER_SINGLE {
+        fail Error.UnknownTemplate
+    }
+    let msg: NewOrderSingleSbe = decode_nos_body(mut r, hdr)?
+    r.ensure_eof()?
+    msg
+}
+
+/// Encodes Template `3` (`ExecutionReportSbe`) to little-endian SBE wire bytes.
+pub fn encode_execution_report(msg: ExecutionReportSbe) -> Vec<u8> fails { Error } {
+    let n: u64 = msg.fills.len()
+    if n > MAX_GROUP_ENTRIES {
+        fail Error.GroupCountExceeded
+    }
+    let cap: u64 = SBE_MESSAGE_HEADER_LEN
+        + EXECUTION_REPORT_BLOCK_LENGTH.to_u64()
+        + SBE_GROUP_SIZE_LEN
+        + n * FILL_ENTRY_BLOCK_LENGTH.to_u64()
+        + 2
+        + msg.reject_reason.len()
+    let w: SbeWriter = SbeWriter.with_capacity(cap)
+    w.write_message_header(MessageHeader {
+        block_length: EXECUTION_REPORT_BLOCK_LENGTH,
+        template_id: TEMPLATE_EXECUTION_REPORT,
+        schema_id: SBE_SCHEMA_ID,
+        version: SBE_SCHEMA_VERSION,
+    })
+    w.write_u64_le(msg.order_id)
+    w.write_u64_le(msg.exec_id)
+    w.write_fixed_ascii(msg.cl_ord_id, CL_ORD_ID_LEN)?
+    w.write_i32_le(msg.security_id)
+    w.write_u8(msg.side.to_wire())
+    w.write_u8(msg.exec_type.to_wire())
+    w.write_u8(msg.ord_status.to_wire())
+    w.write_u32_le(msg.last_qty)
+    w.write_u32_le(msg.leaves_qty)
+    w.write_u32_le(msg.cum_qty)
+    w.write_opt_decimal64(msg.last_px)?
+    w.write_u64_le(msg.transact_time_ns)
+    w.write_u16_le(FILL_ENTRY_BLOCK_LENGTH)
+    w.write_u16_le(n.to_u16())
+    for fill in msg.fills {
+        w.write_decimal64(fill.fill_px)?
+        w.write_u32_le(fill.fill_qty)
+        w.write_u64_le(fill.fill_exec_id)
+    }
+    w.write_var_data_str(VarDataLengthWidth.U16, msg.reject_reason)?
+    w.into_vec()
+}
+
+priv fn decode_exec_body(mut r: SbeReader, hdr: MessageHeader) -> ExecutionReportSbe fails { Error } {
+    let root_end: u64 = r.enter_block(hdr.block_length, EXECUTION_REPORT_BLOCK_LENGTH)?
+    let order_id: u64 = r.read_u64_le()?
+    let exec_id: u64 = r.read_u64_le()?
+    let cl_ord_id: str = r.read_fixed_ascii(CL_ORD_ID_LEN)?
+    let security_id: i32 = r.read_i32_le()?
+    let side: Side = Side.from_wire(r.read_u8()?)?
+    let exec_type: ExecType = ExecType.from_wire(r.read_u8()?)?
+    let ord_status: OrdStatus = OrdStatus.from_wire(r.read_u8()?)?
+    let last_qty: u32 = r.read_u32_le()?
+    let leaves_qty: u32 = r.read_u32_le()?
+    let cum_qty: u32 = r.read_u32_le()?
+    let last_px: Option<Decimal64> = r.read_opt_decimal64()?
+    let transact_time_ns: u64 = r.read_u64_le()?
+    r.finish_block(root_end)?
+
+    let grp: GroupSizeEncoding = r.read_group_header()?
+    if grp.block_length < FILL_ENTRY_BLOCK_LENGTH {
+        fail Error.BlockLengthTooSmall
+    }
+    let count: u64 = grp.num_in_group.to_u64()
+    let entry_width: u64 = grp.block_length.to_u64()
+    let needed: u64 = count * entry_width + 2
+    if r.remaining() < needed {
+        fail Error.Truncated
+    }
+    let fills: Vec<FillEntry> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let entry_end: u64 = r.pos() + entry_width
+        let fill_px: Decimal64 = r.read_decimal64()?
+        let fill_qty: u32 = r.read_u32_le()?
+        let fill_exec_id: u64 = r.read_u64_le()?
+        r.finish_block(entry_end)?
+        fills.push(FillEntry {
+            fill_px,
+            fill_qty,
+            fill_exec_id,
+        })
+    }
+    let reject_reason: str = r.read_var_data_str(VarDataLengthWidth.U16)?
+    ExecutionReportSbe {
+        order_id,
+        exec_id,
+        cl_ord_id,
+        security_id,
+        side,
+        exec_type,
+        ord_status,
+        last_qty,
+        leaves_qty,
+        cum_qty,
+        last_px,
+        transact_time_ns,
+        fills,
+        reject_reason,
+    }
+}
+
+/// Decodes Template `3` (`ExecutionReportSbe`) in strict framing mode (rejects trailing bytes).
+pub fn decode_execution_report(wire: [u8]) -> ExecutionReportSbe fails { Error } {
+    let r: SbeReader = SbeReader.new(wire)
+    let hdr: MessageHeader = r.read_message_header()?
+    if hdr.schema_id != SBE_SCHEMA_ID {
+        fail Error.SchemaMismatch
+    }
+    if hdr.template_id != TEMPLATE_EXECUTION_REPORT {
+        fail Error.UnknownTemplate
+    }
+    let msg: ExecutionReportSbe = decode_exec_body(mut r, hdr)?
+    r.ensure_eof()?
+    msg
+}
+
+/// Encodes any `SbeMessage` variant with its canonical `MessageHeader`.
+pub fn encode_sbe_message(msg: SbeMessage) -> Vec<u8> fails { Error } {
+    match msg {
+        .MDIncrementalRefreshBook(m) => encode_md_incremental_refresh(m)?
+        .NewOrderSingle(m) => encode_new_order_single(m)?
+        .ExecutionReport(m) => encode_execution_report(m)?
+    }
+}
+
+/// Decodes a framed `SbeMessage`, verifying `schema_id` and `template_id`.
+/// When `strict_trailing` is `true`, rejects any trailing bytes with `Error.TrailingBytes`.
+/// Returns `(decoded_message, bytes_consumed)` so callers can scan multi-message buffers when
+/// `strict_trailing` is `false`.
+pub fn decode_sbe_message_with_options(
+    wire: [u8],
+    strict_trailing: bool,
+) -> (SbeMessage, u64) fails { Error } {
+    let r: SbeReader = SbeReader.new(wire)
+    let hdr: MessageHeader = r.read_message_header()?
+    if hdr.schema_id != SBE_SCHEMA_ID {
+        fail Error.SchemaMismatch
+    }
+    let msg: SbeMessage = match hdr.template_id {
+        TEMPLATE_MD_INCREMENTAL_REFRESH_BOOK => SbeMessage.MDIncrementalRefreshBook(decode_md_body(mut r, hdr)?)
+        TEMPLATE_NEW_ORDER_SINGLE => SbeMessage.NewOrderSingle(decode_nos_body(mut r, hdr)?)
+        TEMPLATE_EXECUTION_REPORT => SbeMessage.ExecutionReport(decode_exec_body(mut r, hdr)?)
+        _ => fail Error.UnknownTemplate
+    }
+    if strict_trailing {
+        r.ensure_eof()?
+    }
+    (msg, r.pos())
+}
+
+/// Decodes a single `SbeMessage` in strict mode (rejecting any trailing bytes).
+pub fn decode_sbe_message(wire: [u8]) -> SbeMessage fails { Error } {
+    let (msg, _): (SbeMessage, u64) = decode_sbe_message_with_options(wire, true)?
+    msg
+}

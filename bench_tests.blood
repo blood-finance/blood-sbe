@@ -1,0 +1,144 @@
+namespace blood_sbe
+
+priv fn bench_sample_md_book_10() -> MDIncrementalRefreshBook {
+    let entries: Vec<MDEntry> = Vec.with_capacity(10)
+    for i in 0..10 {
+        let is_bid: bool = i < 5
+        let level: u8 = if is_bid { (i + 1).to_u8() } else { (i - 4).to_u8() }
+        let px_mantissa: i64 = if is_bid {
+            524_750_000_000i64 - i.to_i64() * 25_000_000i64
+        } else {
+            524_775_000_000i64 + (i - 5).to_i64() * 25_000_000i64
+        }
+        let ua: MDUpdateAction = match i % 3 {
+            0 => MDUpdateAction.New
+            1 => MDUpdateAction.Change
+            _ => MDUpdateAction.Delete
+        }
+        entries.push(MDEntry {
+            price: .Some(Decimal64 { mantissa: px_mantissa, exponent: -7i8 }),
+            size: .Some((10 + i * 5).to_i32()),
+            security_id: 42001i32,
+            rpt_seq: (1000 + i).to_u32(),
+            num_orders: .Some((2 + i).to_i32()),
+            price_level: level,
+            update_action: ua,
+            entry_type: if is_bid { MDEntryType.Bid } else { MDEntryType.Offer },
+        })
+    }
+    MDIncrementalRefreshBook {
+        transact_time_ns: 1_767_052_800_123_456_789u64,
+        match_event_indicator: 0x81u8,
+        entries,
+    }
+}
+
+priv fn bench_sample_exec_report() -> ExecutionReportSbe {
+    let fills: Vec<FillEntry> = [
+        FillEntry {
+            fill_px: Decimal64 { mantissa: 524_750_000_000i64, exponent: -7i8 },
+            fill_qty: 100u32,
+            fill_exec_id: 900_001u64,
+        },
+        FillEntry {
+            fill_px: Decimal64 { mantissa: 524_775_000_000i64, exponent: -7i8 },
+            fill_qty: 150u32,
+            fill_exec_id: 900_002u64,
+        },
+        FillEntry {
+            fill_px: Decimal64 { mantissa: 524_800_000_000i64, exponent: -7i8 },
+            fill_qty: 50u32,
+            fill_exec_id: 900_003u64,
+        },
+    ]
+    ExecutionReportSbe {
+        order_id: 77_000_001u64,
+        exec_id: 88_000_003u64,
+        cl_ord_id: "ORD-20261230-00001",
+        security_id: 42001i32,
+        side: Side.Buy,
+        exec_type: ExecType.Trade,
+        ord_status: OrdStatus.Filled,
+        last_qty: 50u32,
+        leaves_qty: 0u32,
+        cum_qty: 300u32,
+        last_px: .Some(Decimal64 { mantissa: 524_800_000_000i64, exponent: -7i8 }),
+        transact_time_ns: 1_767_052_801_000_500_000u64,
+        fills,
+        reject_reason: "",
+    }
+}
+
+priv fn md_book_checksum(msg: MDIncrementalRefreshBook) -> u64 {
+    let acc: u64 = msg.transact_time_ns.wrapping_add(msg.match_event_indicator.to_u64())
+    for e in msg.entries {
+        if e.price is .Some(px) {
+            acc = acc.wrapping_add(px.mantissa.to_u64())
+        }
+        if e.size is .Some(sz) {
+            acc = acc.wrapping_add(sz.to_u64())
+        }
+        acc = acc.wrapping_add(e.rpt_seq.to_u64())
+        acc = acc.wrapping_add(e.price_level.to_u64())
+    }
+    acc
+}
+
+/// Benchmarks decoding a 10-entry CME MDP 3.0-style `MDIncrementalRefreshBook` (305 bytes).
+pub fn bench_decode_md_book_10_entries(mut b: std.perf.Bencher) -> u64 {
+    let msg: MDIncrementalRefreshBook = bench_sample_md_book_10()
+    let wire: Vec<u8> = match try encode_md_incremental_refresh(msg) {
+        .Ok(w) => w
+        .Err(_) => {
+            assert false
+            return 0
+        }
+    }
+    assert wire.len() == 305
+    match try decode_md_incremental_refresh(wire) {
+        .Ok(check) => {
+            assert md_book_checksum(check) == 1_767_058_047_748_467_318u64
+        }
+        .Err(_) => {
+            assert false
+        }
+    }
+    let acc: u64 = 0
+    while b.step() {
+        match try decode_md_incremental_refresh(wire) {
+            .Ok(decoded) => {
+                acc = acc.wrapping_add(md_book_checksum(decoded))
+            }
+            .Err(_) => {
+                assert false
+            }
+        }
+    }
+    acc.black_box()
+}
+
+/// Benchmarks encoding + decoding a 3-fill `ExecutionReportSbe` roundtrip.
+pub fn bench_roundtrip_execution_report(mut b: std.perf.Bencher) -> u64 {
+    let msg: ExecutionReportSbe = bench_sample_exec_report()
+    let acc: u64 = 0
+    while b.step() {
+        match try encode_execution_report(msg) {
+            .Ok(wire) => match try decode_execution_report(wire) {
+                .Ok(decoded) => {
+                    acc = acc.wrapping_add(decoded.order_id)
+                    acc = acc.wrapping_add(decoded.fills.len())
+                    for f in decoded.fills {
+                        acc = acc.wrapping_add(f.fill_px.mantissa.to_u64())
+                    }
+                }
+                .Err(_) => {
+                    assert false
+                }
+            }
+            .Err(_) => {
+                assert false
+            }
+        }
+    }
+    acc.black_box()
+}

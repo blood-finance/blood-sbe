@@ -1,0 +1,713 @@
+namespace blood_sbe
+
+/// Byte length of the standard SBE `MessageHeader` (`blockLength`, `templateId`, `schemaId`, `version`).
+pub const SBE_MESSAGE_HEADER_LEN: u64 = 8
+
+/// Byte length of the standard 4-byte SBE `groupSizeEncoding` (`blockLength: u16`, `numInGroup: u16`).
+pub const SBE_GROUP_SIZE_LEN: u64 = 4
+
+/// Byte length of the CME MDP 3.0 8-byte `groupSize8Encoding`.
+pub const SBE_GROUP_SIZE8_LEN: u64 = 8
+
+/// Byte length of a wire-encoded composite `Decimal64` (`mantissa: i64` LE + `exponent: i8`).
+pub const SBE_DECIMAL64_LEN: u64 = 9
+
+/// Maximum permitted repeating-group element count to prevent allocation bombs.
+pub const MAX_GROUP_ENTRIES: u64 = 1024
+
+/// Maximum permitted variable-length data (`VarData`) payload size in bytes (`65_535`).
+pub const MAX_VAR_DATA_LEN: u64 = 65_535
+
+/// SBE null sentinel for optional `u8` fields (`255`).
+pub const NULL_U8: u8 = std.u8.MAX
+
+/// SBE null sentinel for optional `u16` fields (`65_535`).
+pub const NULL_U16: u16 = std.u16.MAX
+
+/// SBE null sentinel for optional `u32` fields (`4_294_967_295`).
+pub const NULL_U32: u32 = std.u32.MAX
+
+/// SBE null sentinel for optional `u64` fields (`18_446_744_073_709_551_615`).
+pub const NULL_U64: u64 = std.u64.MAX
+
+/// SBE null sentinel for optional `i8` fields (`-128`).
+pub const NULL_I8: i8 = std.i8.MIN
+
+/// SBE null sentinel for optional `i16` fields (`-32_768`).
+pub const NULL_I16: i16 = std.i16.MIN
+
+/// SBE null sentinel for optional `i32` fields (`-2_147_483_648`).
+pub const NULL_I32: i32 = std.i32.MIN
+
+/// SBE null sentinel for optional `i64` fields (`-9_223_372_036_854_775_808`).
+pub const NULL_I64: i64 = std.i64.MIN
+
+/// Recoverable SBE wire framing, primitive, schema-evolution, and template errors.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Truncated
+    BlockLengthTooSmall
+    GroupCountExceeded
+    VarDataLengthExceeded
+    InvalidEnumValue
+    InvalidAscii
+    InvalidUtf8
+    FixedAsciiTooLong
+    NullSentinelValue
+    SchemaMismatch
+    UnknownTemplate
+    TrailingBytes
+}
+
+/// Exact SBE fixed-point decimal (`value = mantissa * 10^exponent`) with zero floating-point math.
+/// In optional wire fields, `mantissa == NULL_I64` (`i64.MIN`) represents `.None`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Decimal64 {
+    pub mantissa: i64
+    pub exponent: i8
+}
+
+/// Constructs a validated non-null `Decimal64`, rejecting `mantissa == NULL_I64`.
+pub fn Decimal64.new(mantissa: i64, exponent: i8) -> Decimal64 fails { Error } {
+    if mantissa == NULL_I64 {
+        fail Error.NullSentinelValue
+    }
+    Decimal64 { mantissa, exponent }
+}
+
+/// Standard 8-byte little-endian SBE `MessageHeader`.
+@derive(Copy, Eq, Hash, Show)
+pub struct MessageHeader {
+    pub block_length: u16
+    pub template_id: u16
+    pub schema_id: u16
+    pub version: u16
+}
+
+/// Standard 4-byte little-endian SBE `groupSizeEncoding` header.
+@derive(Copy, Eq, Hash, Show)
+pub struct GroupSizeEncoding {
+    pub block_length: u16
+    pub num_in_group: u16
+}
+
+/// CME MDP 3.0 8-byte little-endian `groupSize8Encoding` header.
+@derive(Copy, Eq, Hash, Show)
+pub struct GroupSize8Encoding {
+    pub block_length: u16
+    pub num_in_group: u8
+    pub num_groups: u8
+    pub num_var_data_fields: u16
+    pub reserved: u16
+}
+
+/// Wire width of a `VarData` length prefix (`u16` or `u32`, little-endian).
+@derive(Copy, Eq, Hash, Show)
+pub enum VarDataLengthWidth {
+    U16
+    U32
+}
+
+/// Decoded `VarData` length prefix header.
+@derive(Copy, Eq, Hash, Show)
+pub struct VarDataHeader {
+    pub width: VarDataLengthWidth
+    pub length: u32
+}
+
+/// Zero-allocation little-endian SBE wire reader over a borrowed `[u8]` slice.
+/// Tracks `acting_block_length` and `acting_version` for schema-evolution safety.
+@derive(Copy)
+pub struct SbeReader {
+    priv cursor: std.bytes.Reader
+    priv acting_block_len: u16
+    priv acting_ver: u16
+}
+
+/// Creates a new `SbeReader` positioned at offset `0` of `bytes`.
+pub fn SbeReader.new(bytes: [u8]) -> SbeReader {
+    SbeReader {
+        cursor: std.bytes.Reader.new(bytes),
+        acting_block_len: 0u16,
+        acting_ver: 0u16,
+    }
+}
+
+/// Returns the current byte offset from the start of the wire slice.
+pub fn SbeReader.pos(r: SbeReader) -> u64 {
+    r.cursor.pos()
+}
+
+/// Returns the number of unread bytes remaining in the wire slice.
+pub fn SbeReader.remaining(r: SbeReader) -> u64 {
+    r.cursor.remaining()
+}
+
+/// Returns `true` when zero unread bytes remain.
+pub fn SbeReader.is_empty(r: SbeReader) -> bool {
+    r.cursor.is_empty()
+}
+
+/// Returns the acting root `block_length` captured from the last `MessageHeader`.
+pub fn SbeReader.acting_block_length(r: SbeReader) -> u16 {
+    r.acting_block_len
+}
+
+/// Returns the acting schema `version` captured from the last `MessageHeader`.
+pub fn SbeReader.acting_version(r: SbeReader) -> u16 {
+    r.acting_ver
+}
+
+/// Updates the reader's acting schema metadata (`acting_block_length` and `acting_version`).
+pub fn SbeReader.set_acting_header(mut r: SbeReader, hdr: MessageHeader) {
+    r.acting_block_len = hdr.block_length
+    r.acting_ver = hdr.version
+}
+
+/// Returns `true` when a schema-evolved field introduced in `since_version` ending at
+/// `field_end_offset` is present in the acting wire message.
+pub fn SbeReader.has_field_in_version(r: SbeReader, since_version: u16, field_end_offset: u16) -> bool {
+    r.acting_ver >= since_version && r.acting_block_len >= field_end_offset
+}
+
+/// Advances the reader by `n` bytes, failing with `Error.Truncated` if fewer than `n` bytes remain.
+pub fn SbeReader.skip(mut r: SbeReader, n: u64) fails { Error } {
+    if r.cursor.skip(n) is .None {
+        fail Error.Truncated
+    }
+}
+
+/// Borrows the next `n` bytes and advances the cursor, failing with `Error.Truncated` on EOF.
+pub fn SbeReader.read_bytes(mut r: SbeReader, n: u64) -> [u8] fails { Error } {
+    match r.cursor.take(n) {
+        .Some(slice) => slice
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads an unsigned 8-bit integer.
+pub fn SbeReader.read_u8(mut r: SbeReader) -> u8 fails { Error } {
+    match r.cursor.u8() {
+        .Some(v) => v
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads a signed two's-complement 8-bit integer.
+pub fn SbeReader.read_i8(mut r: SbeReader) -> i8 fails { Error } {
+    match r.cursor.i8() {
+        .Some(v) => v
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads a little-endian unsigned 16-bit integer.
+pub fn SbeReader.read_u16_le(mut r: SbeReader) -> u16 fails { Error } {
+    match r.cursor.u16_le() {
+        .Some(v) => v
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads a little-endian signed 16-bit integer.
+pub fn SbeReader.read_i16_le(mut r: SbeReader) -> i16 fails { Error } {
+    match r.cursor.i16_le() {
+        .Some(v) => v
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads a little-endian unsigned 32-bit integer.
+pub fn SbeReader.read_u32_le(mut r: SbeReader) -> u32 fails { Error } {
+    match r.cursor.u32_le() {
+        .Some(v) => v
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads a little-endian signed 32-bit integer.
+pub fn SbeReader.read_i32_le(mut r: SbeReader) -> i32 fails { Error } {
+    match r.cursor.i32_le() {
+        .Some(v) => v
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads a little-endian unsigned 64-bit integer.
+pub fn SbeReader.read_u64_le(mut r: SbeReader) -> u64 fails { Error } {
+    match r.cursor.u64_le() {
+        .Some(v) => v
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads a little-endian signed 64-bit integer.
+pub fn SbeReader.read_i64_le(mut r: SbeReader) -> i64 fails { Error } {
+    match r.cursor.i64_le() {
+        .Some(v) => v
+        .None => fail Error.Truncated
+    }
+}
+
+/// Reads an optional `u8`, mapping `NULL_U8` (`255`) to `.None`.
+pub fn SbeReader.read_opt_u8(mut r: SbeReader) -> Option<u8> fails { Error } {
+    let v: u8 = r.read_u8()?
+    if v == NULL_U8 { .None } else { .Some(v) }
+}
+
+/// Reads an optional `i8`, mapping `NULL_I8` (`-128`) to `.None`.
+pub fn SbeReader.read_opt_i8(mut r: SbeReader) -> Option<i8> fails { Error } {
+    let v: i8 = r.read_i8()?
+    if v == NULL_I8 { .None } else { .Some(v) }
+}
+
+/// Reads an optional little-endian `u16`, mapping `NULL_U16` (`65_535`) to `.None`.
+pub fn SbeReader.read_opt_u16_le(mut r: SbeReader) -> Option<u16> fails { Error } {
+    let v: u16 = r.read_u16_le()?
+    if v == NULL_U16 { .None } else { .Some(v) }
+}
+
+/// Reads an optional little-endian `i16`, mapping `NULL_I16` (`-32_768`) to `.None`.
+pub fn SbeReader.read_opt_i16_le(mut r: SbeReader) -> Option<i16> fails { Error } {
+    let v: i16 = r.read_i16_le()?
+    if v == NULL_I16 { .None } else { .Some(v) }
+}
+
+/// Reads an optional little-endian `u32`, mapping `NULL_U32` (`u32.MAX`) to `.None`.
+pub fn SbeReader.read_opt_u32_le(mut r: SbeReader) -> Option<u32> fails { Error } {
+    let v: u32 = r.read_u32_le()?
+    if v == NULL_U32 { .None } else { .Some(v) }
+}
+
+/// Reads an optional little-endian `i32`, mapping `NULL_I32` (`i32.MIN`) to `.None`.
+pub fn SbeReader.read_opt_i32_le(mut r: SbeReader) -> Option<i32> fails { Error } {
+    let v: i32 = r.read_i32_le()?
+    if v == NULL_I32 { .None } else { .Some(v) }
+}
+
+/// Reads an optional little-endian `u64`, mapping `NULL_U64` (`u64.MAX`) to `.None`.
+pub fn SbeReader.read_opt_u64_le(mut r: SbeReader) -> Option<u64> fails { Error } {
+    let v: u64 = r.read_u64_le()?
+    if v == NULL_U64 { .None } else { .Some(v) }
+}
+
+/// Reads an optional little-endian `i64`, mapping `NULL_I64` (`i64.MIN`) to `.None`.
+pub fn SbeReader.read_opt_i64_le(mut r: SbeReader) -> Option<i64> fails { Error } {
+    let v: i64 = r.read_i64_le()?
+    if v == NULL_I64 { .None } else { .Some(v) }
+}
+
+/// Reads a required 9-byte little-endian `Decimal64`, rejecting `mantissa == NULL_I64`.
+pub fn SbeReader.read_decimal64(mut r: SbeReader) -> Decimal64 fails { Error } {
+    let mantissa: i64 = r.read_i64_le()?
+    let exponent: i8 = r.read_i8()?
+    Decimal64.new(mantissa, exponent)?
+}
+
+/// Reads an optional 9-byte little-endian `Decimal64`, mapping `mantissa == NULL_I64` to `.None`.
+pub fn SbeReader.read_opt_decimal64(mut r: SbeReader) -> Option<Decimal64> fails { Error } {
+    let mantissa: i64 = r.read_i64_le()?
+    let exponent: i8 = r.read_i8()?
+    if mantissa == NULL_I64 {
+        .None
+    } else {
+        .Some(Decimal64 { mantissa, exponent })
+    }
+}
+
+/// Reads a fixed-width right-null-padded printable ASCII field (`char[width]`).
+/// Rejects non-printable ASCII bytes before the first `0x00` and non-zero bytes after `0x00`.
+pub fn SbeReader.read_fixed_ascii(mut r: SbeReader, width: u64) -> str fails { Error } {
+    let raw: [u8] = r.read_bytes(width)?
+    let end: u64 = width
+    let seen_nul: bool = false
+    for i in 0..width {
+        let ch: u8 = raw[i]
+        if ch == 0u8 {
+            if !seen_nul {
+                seen_nul = true
+                end = i
+            }
+        } else if seen_nul {
+            fail Error.InvalidAscii
+        } else if ch < 0x20u8 || ch > 0x7Eu8 {
+            fail Error.InvalidAscii
+        }
+    }
+    std.bytes.to_str_ascii(raw[0..end]) catch { _ => fail Error.InvalidAscii }
+}
+
+/// Reads an 8-byte little-endian `MessageHeader` and records its acting block length and version.
+pub fn SbeReader.read_message_header(mut r: SbeReader) -> MessageHeader fails { Error } {
+    let block_length: u16 = r.read_u16_le()?
+    let template_id: u16 = r.read_u16_le()?
+    let schema_id: u16 = r.read_u16_le()?
+    let version: u16 = r.read_u16_le()?
+    let hdr: MessageHeader = MessageHeader {
+        block_length,
+        template_id,
+        schema_id,
+        version,
+    }
+    r.set_acting_header(hdr)
+    hdr
+}
+
+/// Reads a 4-byte little-endian `GroupSizeEncoding`, rejecting `num_in_group > MAX_GROUP_ENTRIES`.
+pub fn SbeReader.read_group_header(mut r: SbeReader) -> GroupSizeEncoding fails { Error } {
+    let block_length: u16 = r.read_u16_le()?
+    let num_in_group: u16 = r.read_u16_le()?
+    if num_in_group.to_u64() > MAX_GROUP_ENTRIES {
+        fail Error.GroupCountExceeded
+    }
+    GroupSizeEncoding {
+        block_length,
+        num_in_group,
+    }
+}
+
+/// Reads an 8-byte CME MDP 3.0 little-endian `GroupSize8Encoding`.
+pub fn SbeReader.read_group8_header(mut r: SbeReader) -> GroupSize8Encoding fails { Error } {
+    let block_length: u16 = r.read_u16_le()?
+    let num_in_group: u8 = r.read_u8()?
+    let num_groups: u8 = r.read_u8()?
+    let num_var_data_fields: u16 = r.read_u16_le()?
+    let reserved: u16 = r.read_u16_le()?
+    GroupSize8Encoding {
+        block_length,
+        num_in_group,
+        num_groups,
+        num_var_data_fields,
+        reserved,
+    }
+}
+
+/// Validates and enters a fixed root block or repeating-group entry block of `wire_block_length`.
+/// Rejects `wire_block_length < min_required_block_length` with `Error.BlockLengthTooSmall` and
+/// insufficient remaining wire bytes with `Error.Truncated`. Returns the exclusive end byte offset
+/// to pass to `finish_block` so unknown forward-compatible extension bytes are cleanly skipped.
+pub fn SbeReader.enter_block(
+    r: SbeReader,
+    wire_block_length: u16,
+    min_required_block_length: u16,
+) -> u64 fails { Error } {
+    if wire_block_length < min_required_block_length {
+        fail Error.BlockLengthTooSmall
+    }
+    let blen: u64 = wire_block_length.to_u64()
+    if r.remaining() < blen {
+        fail Error.Truncated
+    }
+    r.pos() + blen
+}
+
+/// Advances past any remaining unknown trailing bytes up to `block_end` returned by `enter_block`.
+pub fn SbeReader.finish_block(mut r: SbeReader, block_end: u64) fails { Error } {
+    let cur: u64 = r.pos()
+    if block_end < cur {
+        fail Error.BlockLengthTooSmall
+    }
+    r.skip(block_end - cur)?
+}
+
+/// Reads a `VarData` length prefix (`u16` or `u32` LE), enforcing `length <= MAX_VAR_DATA_LEN`.
+pub fn SbeReader.read_var_data_header(mut r: SbeReader, width: VarDataLengthWidth) -> VarDataHeader fails { Error } {
+    let length: u32 = match width {
+        .U16 => r.read_u16_le()?.to_u32()
+        .U32 => r.read_u32_le()?
+    }
+    if length.to_u64() > MAX_VAR_DATA_LEN {
+        fail Error.VarDataLengthExceeded
+    }
+    VarDataHeader { width, length }
+}
+
+/// Reads a length-prefixed `VarData` raw byte payload, bounded by `MAX_VAR_DATA_LEN`.
+pub fn SbeReader.read_var_data_bytes(mut r: SbeReader, width: VarDataLengthWidth) -> Vec<u8> fails { Error } {
+    let hdr: VarDataHeader = r.read_var_data_header(width)?
+    let slice: [u8] = r.read_bytes(hdr.length.to_u64())?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(slice.len())
+    out.push_bytes(slice)
+    out.into_vec()
+}
+
+/// Reads a length-prefixed `VarData` UTF-8 string payload, bounded by `MAX_VAR_DATA_LEN`.
+pub fn SbeReader.read_var_data_str(mut r: SbeReader, width: VarDataLengthWidth) -> str fails { Error } {
+    let hdr: VarDataHeader = r.read_var_data_header(width)?
+    let slice: [u8] = r.read_bytes(hdr.length.to_u64())?
+    std.bytes.to_str(slice) catch { _ => fail Error.InvalidUtf8 }
+}
+
+/// Enforces strict end-of-message framing, failing with `Error.TrailingBytes` if bytes remain.
+pub fn SbeReader.ensure_eof(r: SbeReader) fails { Error } {
+    if !r.is_empty() {
+        fail Error.TrailingBytes
+    }
+}
+
+/// Little-endian SBE wire encoder backed by `std.bytes.Bytes`.
+pub struct SbeWriter {
+    priv buf: std.bytes.Bytes
+}
+
+/// Creates an empty `SbeWriter`.
+pub fn SbeWriter.new() -> SbeWriter {
+    SbeWriter { buf: std.bytes.Bytes.new() }
+}
+
+/// Creates an `SbeWriter` with pre-allocated byte capacity `cap`.
+pub fn SbeWriter.with_capacity(cap: u64) -> SbeWriter {
+    SbeWriter { buf: std.bytes.Bytes.with_capacity(cap) }
+}
+
+/// Returns the number of bytes written so far.
+pub fn SbeWriter.len(w: SbeWriter) -> u64 {
+    w.buf.len()
+}
+
+/// Consumes the writer and returns the encoded byte buffer as `Vec<u8>`.
+pub fn SbeWriter.into_vec(move w: SbeWriter) -> Vec<u8> {
+    w.buf.into_vec()
+}
+
+/// Appends `count` zero bytes (useful for fixed-field padding or schema extension tests).
+pub fn SbeWriter.write_zeros(mut w: SbeWriter, count: u64) {
+    for _ in 0..count {
+        w.buf.push_byte(0u8)
+    }
+}
+
+/// Writes an unsigned 8-bit integer.
+pub fn SbeWriter.write_u8(mut w: SbeWriter, v: u8) {
+    w.buf.push_byte(v)
+}
+
+/// Writes a signed two's-complement 8-bit integer.
+pub fn SbeWriter.write_i8(mut w: SbeWriter, v: i8) {
+    w.buf.push_byte(v.to_u8())
+}
+
+/// Writes a little-endian unsigned 16-bit integer.
+pub fn SbeWriter.write_u16_le(mut w: SbeWriter, v: u16) {
+    w.buf.push_u16_le(v)
+}
+
+/// Writes a little-endian signed 16-bit integer.
+pub fn SbeWriter.write_i16_le(mut w: SbeWriter, v: i16) {
+    w.buf.push_u16_le(v.to_u16())
+}
+
+/// Writes a little-endian unsigned 32-bit integer.
+pub fn SbeWriter.write_u32_le(mut w: SbeWriter, v: u32) {
+    w.buf.push_u32_le(v)
+}
+
+/// Writes a little-endian signed 32-bit integer.
+pub fn SbeWriter.write_i32_le(mut w: SbeWriter, v: i32) {
+    w.buf.push_u32_le(v.to_u32())
+}
+
+/// Writes a little-endian unsigned 64-bit integer.
+pub fn SbeWriter.write_u64_le(mut w: SbeWriter, v: u64) {
+    w.buf.push_u64_le(v)
+}
+
+/// Writes a little-endian signed 64-bit integer.
+pub fn SbeWriter.write_i64_le(mut w: SbeWriter, v: i64) {
+    w.buf.push_u64_le(v.to_u64())
+}
+
+/// Writes an optional `u8`, encoding `.None` as `NULL_U8` and rejecting `.Some(NULL_U8)`.
+pub fn SbeWriter.write_opt_u8(mut w: SbeWriter, v: Option<u8>) fails { Error } {
+    match v {
+        .None => w.write_u8(NULL_U8)
+        .Some(x) => {
+            if x == NULL_U8 {
+                fail Error.NullSentinelValue
+            }
+            w.write_u8(x)
+        }
+    }
+}
+
+/// Writes an optional `i8`, encoding `.None` as `NULL_I8` and rejecting `.Some(NULL_I8)`.
+pub fn SbeWriter.write_opt_i8(mut w: SbeWriter, v: Option<i8>) fails { Error } {
+    match v {
+        .None => w.write_i8(NULL_I8)
+        .Some(x) => {
+            if x == NULL_I8 {
+                fail Error.NullSentinelValue
+            }
+            w.write_i8(x)
+        }
+    }
+}
+
+/// Writes an optional `u16`, encoding `.None` as `NULL_U16` and rejecting `.Some(NULL_U16)`.
+pub fn SbeWriter.write_opt_u16_le(mut w: SbeWriter, v: Option<u16>) fails { Error } {
+    match v {
+        .None => w.write_u16_le(NULL_U16)
+        .Some(x) => {
+            if x == NULL_U16 {
+                fail Error.NullSentinelValue
+            }
+            w.write_u16_le(x)
+        }
+    }
+}
+
+/// Writes an optional `i16`, encoding `.None` as `NULL_I16` and rejecting `.Some(NULL_I16)`.
+pub fn SbeWriter.write_opt_i16_le(mut w: SbeWriter, v: Option<i16>) fails { Error } {
+    match v {
+        .None => w.write_i16_le(NULL_I16)
+        .Some(x) => {
+            if x == NULL_I16 {
+                fail Error.NullSentinelValue
+            }
+            w.write_i16_le(x)
+        }
+    }
+}
+
+/// Writes an optional `u32`, encoding `.None` as `NULL_U32` and rejecting `.Some(NULL_U32)`.
+pub fn SbeWriter.write_opt_u32_le(mut w: SbeWriter, v: Option<u32>) fails { Error } {
+    match v {
+        .None => w.write_u32_le(NULL_U32)
+        .Some(x) => {
+            if x == NULL_U32 {
+                fail Error.NullSentinelValue
+            }
+            w.write_u32_le(x)
+        }
+    }
+}
+
+/// Writes an optional `i32`, encoding `.None` as `NULL_I32` and rejecting `.Some(NULL_I32)`.
+pub fn SbeWriter.write_opt_i32_le(mut w: SbeWriter, v: Option<i32>) fails { Error } {
+    match v {
+        .None => w.write_i32_le(NULL_I32)
+        .Some(x) => {
+            if x == NULL_I32 {
+                fail Error.NullSentinelValue
+            }
+            w.write_i32_le(x)
+        }
+    }
+}
+
+/// Writes an optional `u64`, encoding `.None` as `NULL_U64` and rejecting `.Some(NULL_U64)`.
+pub fn SbeWriter.write_opt_u64_le(mut w: SbeWriter, v: Option<u64>) fails { Error } {
+    match v {
+        .None => w.write_u64_le(NULL_U64)
+        .Some(x) => {
+            if x == NULL_U64 {
+                fail Error.NullSentinelValue
+            }
+            w.write_u64_le(x)
+        }
+    }
+}
+
+/// Writes an optional `i64`, encoding `.None` as `NULL_I64` and rejecting `.Some(NULL_I64)`.
+pub fn SbeWriter.write_opt_i64_le(mut w: SbeWriter, v: Option<i64>) fails { Error } {
+    match v {
+        .None => w.write_i64_le(NULL_I64)
+        .Some(x) => {
+            if x == NULL_I64 {
+                fail Error.NullSentinelValue
+            }
+            w.write_i64_le(x)
+        }
+    }
+}
+
+/// Writes a required 9-byte little-endian `Decimal64`, rejecting `mantissa == NULL_I64`.
+pub fn SbeWriter.write_decimal64(mut w: SbeWriter, d: Decimal64) fails { Error } {
+    if d.mantissa == NULL_I64 {
+        fail Error.NullSentinelValue
+    }
+    w.write_i64_le(d.mantissa)
+    w.write_i8(d.exponent)
+}
+
+/// Writes an optional 9-byte little-endian `Decimal64`, encoding `.None` as `mantissa = NULL_I64`.
+pub fn SbeWriter.write_opt_decimal64(mut w: SbeWriter, d: Option<Decimal64>) fails { Error } {
+    match d {
+        .None => {
+            w.write_i64_le(NULL_I64)
+            w.write_i8(0i8)
+        }
+        .Some(val) => w.write_decimal64(val)?
+    }
+}
+
+/// Writes a fixed-width right-null-padded printable ASCII string (`char[width]`).
+/// Rejects strings longer than `width` or containing non-printable ASCII bytes (`< 0x20` or `> 0x7E`).
+pub fn SbeWriter.write_fixed_ascii(mut w: SbeWriter, text: str, width: u64) fails { Error } {
+    let raw: [u8] = text
+    let n: u64 = raw.len()
+    if n > width {
+        fail Error.FixedAsciiTooLong
+    }
+    for i in 0..n {
+        let ch: u8 = raw[i]
+        if ch < 0x20u8 || ch > 0x7Eu8 {
+            fail Error.InvalidAscii
+        }
+    }
+    w.buf.push_bytes(raw)
+    w.write_zeros(width - n)
+}
+
+/// Writes an 8-byte little-endian `MessageHeader`.
+pub fn SbeWriter.write_message_header(mut w: SbeWriter, hdr: MessageHeader) {
+    w.write_u16_le(hdr.block_length)
+    w.write_u16_le(hdr.template_id)
+    w.write_u16_le(hdr.schema_id)
+    w.write_u16_le(hdr.version)
+}
+
+/// Writes a 4-byte little-endian `GroupSizeEncoding`, enforcing `num_in_group <= MAX_GROUP_ENTRIES`.
+pub fn SbeWriter.write_group_header(mut w: SbeWriter, hdr: GroupSizeEncoding) fails { Error } {
+    if hdr.num_in_group.to_u64() > MAX_GROUP_ENTRIES {
+        fail Error.GroupCountExceeded
+    }
+    w.write_u16_le(hdr.block_length)
+    w.write_u16_le(hdr.num_in_group)
+}
+
+/// Writes an 8-byte CME MDP 3.0 little-endian `GroupSize8Encoding`.
+pub fn SbeWriter.write_group8_header(mut w: SbeWriter, hdr: GroupSize8Encoding) {
+    w.write_u16_le(hdr.block_length)
+    w.write_u8(hdr.num_in_group)
+    w.write_u8(hdr.num_groups)
+    w.write_u16_le(hdr.num_var_data_fields)
+    w.write_u16_le(hdr.reserved)
+}
+
+/// Writes a length-prefixed `VarData` byte payload, bounded by `MAX_VAR_DATA_LEN`.
+pub fn SbeWriter.write_var_data_bytes(
+    mut w: SbeWriter,
+    width: VarDataLengthWidth,
+    payload: [u8],
+) fails { Error } {
+    let n: u64 = payload.len()
+    if n > MAX_VAR_DATA_LEN {
+        fail Error.VarDataLengthExceeded
+    }
+    match width {
+        .U16 => w.write_u16_le(n.to_u16())
+        .U32 => w.write_u32_le(n.to_u32())
+    }
+    w.buf.push_bytes(payload)
+}
+
+/// Writes a length-prefixed `VarData` UTF-8 string payload, bounded by `MAX_VAR_DATA_LEN`.
+pub fn SbeWriter.write_var_data_str(
+    mut w: SbeWriter,
+    width: VarDataLengthWidth,
+    text: str,
+) fails { Error } {
+    let raw: [u8] = text
+    w.write_var_data_bytes(width, raw)?
+}

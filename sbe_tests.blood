@@ -1,0 +1,976 @@
+namespace blood_sbe
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+priv fn sample_md_book() -> MDIncrementalRefreshBook {
+    let entries: Vec<MDEntry> = [
+        MDEntry {
+            price: .Some(Decimal64 { mantissa: 524750000000i64, exponent: -7i8 }),
+            size: .Some(42i32),
+            security_id: 42001i32,
+            rpt_seq: 1001u32,
+            num_orders: .Some(7i32),
+            price_level: 1u8,
+            update_action: MDUpdateAction.New,
+            entry_type: MDEntryType.Bid,
+        },
+        MDEntry {
+            price: .Some(Decimal64 { mantissa: 524775000000i64, exponent: -7i8 }),
+            size: .Some(18i32),
+            security_id: 42001i32,
+            rpt_seq: 1002u32,
+            num_orders: .Some(3i32),
+            price_level: 1u8,
+            update_action: MDUpdateAction.Change,
+            entry_type: MDEntryType.Offer,
+        },
+        MDEntry {
+            price: .None,
+            size: .None,
+            security_id: -5i32,
+            rpt_seq: 1003u32,
+            num_orders: .None,
+            price_level: 5u8,
+            update_action: MDUpdateAction.Delete,
+            entry_type: MDEntryType.Bid,
+        },
+    ]
+    MDIncrementalRefreshBook {
+        transact_time_ns: 1_767_052_800_123_456_789u64,
+        match_event_indicator: 0x81u8,
+        entries,
+    }
+}
+
+priv fn sample_nos() -> NewOrderSingleSbe {
+    NewOrderSingleSbe {
+        cl_ord_id: "ORD-20261230-00001",
+        account: "ACCT-PRIME1",
+        security_id: 42001i32,
+        side: Side.Buy,
+        ord_type: OrdType.Limit,
+        time_in_force: TimeInForce.Day,
+        order_qty: 250u32,
+        price: .Some(Decimal64 { mantissa: 524750000000i64, exponent: -7i8 }),
+        transact_time_ns: 1_767_052_800_999_000_001u64,
+        text: "CME-ES-FRONT-MONTH",
+    }
+}
+
+priv fn sample_exec_report() -> ExecutionReportSbe {
+    let fills: Vec<FillEntry> = [
+        FillEntry {
+            fill_px: Decimal64 { mantissa: 524750000000i64, exponent: -7i8 },
+            fill_qty: 100u32,
+            fill_exec_id: 900_001u64,
+        },
+        FillEntry {
+            fill_px: Decimal64 { mantissa: 524775000000i64, exponent: -7i8 },
+            fill_qty: 150u32,
+            fill_exec_id: 900_002u64,
+        },
+    ]
+    ExecutionReportSbe {
+        order_id: 77_000_001u64,
+        exec_id: 88_000_002u64,
+        cl_ord_id: "ORD-20261230-00001",
+        security_id: 42001i32,
+        side: Side.Sell,
+        exec_type: ExecType.Trade,
+        ord_status: OrdStatus.Filled,
+        last_qty: 150u32,
+        leaves_qty: 0u32,
+        cum_qty: 250u32,
+        last_px: .Some(Decimal64 { mantissa: 524775000000i64, exponent: -7i8 }),
+        transact_time_ns: 1_767_052_801_000_500_000u64,
+        fills,
+        reject_reason: "",
+    }
+}
+
+// =============================================================================
+// 1. Little-Endian Primitives, Exact Wire Bytes, and SBE Null Sentinels
+// =============================================================================
+
+test "little-endian primitives, exact wire byte layout, and all SBE null sentinels" {
+    let w: SbeWriter = SbeWriter.new()
+    assert w.len() == 0
+
+    // Non-optional primitives with asymmetric little-endian patterns + extreme values
+    w.write_u8(0xABu8)
+    w.write_i8(-42i8)
+    w.write_u16_le(0x1234u16)
+    w.write_i16_le(-12345i16)
+    w.write_u32_le(0x1234_5678u32)
+    w.write_i32_le(-1_000_000_001i32)
+    w.write_u64_le(0x0102_0304_0506_0708u64)
+    w.write_i64_le(-9_000_000_000_000_000_001i64)
+    w.write_i8(std.i8.MIN)
+    w.write_i16_le(std.i16.MIN)
+    w.write_i32_le(std.i32.MIN)
+    w.write_i64_le(std.i64.MIN)
+    w.write_decimal64(Decimal64.new(-123456789i64, -7i8)?)?
+    assert w.len() == 1 + 1 + 2 + 2 + 4 + 4 + 8 + 8 + 1 + 2 + 4 + 8 + 9
+
+    let wire: Vec<u8> = w.into_vec()
+    // Verify exact little-endian byte ordering for u16 (0x1234) and u64 (0x0102030405060708)
+    assert wire[2] == 0x34u8 && wire[3] == 0x12u8
+    assert wire[14] == 0x08u8 && wire[15] == 0x07u8 && wire[20] == 0x02u8 && wire[21] == 0x01u8
+
+    let r: SbeReader = SbeReader.new(wire)
+    assert r.pos() == 0 && r.remaining() == wire.len() && !r.is_empty()
+    assert r.read_u8()? == 0xABu8
+    assert r.read_i8()? == -42i8
+    assert r.read_u16_le()? == 0x1234u16
+    assert r.read_i16_le()? == -12345i16
+    assert r.read_u32_le()? == 0x1234_5678u32
+    assert r.read_i32_le()? == -1_000_000_001i32
+    assert r.read_u64_le()? == 0x0102_0304_0506_0708u64
+    assert r.read_i64_le()? == -9_000_000_000_000_000_001i64
+    assert r.read_i8()? == std.i8.MIN
+    assert r.read_i16_le()? == std.i16.MIN
+    assert r.read_i32_le()? == std.i32.MIN
+    assert r.read_i64_le()? == std.i64.MIN
+    assert r.read_decimal64()? == Decimal64 { mantissa: -123456789i64, exponent: -7i8 }
+    assert r.is_empty() && r.remaining() == 0
+    r.ensure_eof()?
+
+    // Optional fields: exact SBE null sentinels (.None) and boundary non-null values (.Some)
+    let ow: SbeWriter = SbeWriter.with_capacity(128)
+    ow.write_opt_u8(.None)?
+    ow.write_opt_u8(.Some(0u8))?
+    ow.write_opt_u8(.Some(254u8))?
+    ow.write_opt_i8(.None)?
+    ow.write_opt_i8(.Some(-127i8))?
+    ow.write_opt_i8(.Some(127i8))?
+    ow.write_opt_u16_le(.None)?
+    ow.write_opt_u16_le(.Some(65_534u16))?
+    ow.write_opt_i16_le(.None)?
+    ow.write_opt_i16_le(.Some(-32_767i16))?
+    ow.write_opt_u32_le(.None)?
+    ow.write_opt_u32_le(.Some(std.u32.MAX - 1u32))?
+    ow.write_opt_i32_le(.None)?
+    ow.write_opt_i32_le(.Some(std.i32.MIN + 1i32))?
+    ow.write_opt_u64_le(.None)?
+    ow.write_opt_u64_le(.Some(std.u64.MAX - 1u64))?
+    ow.write_opt_i64_le(.None)?
+    ow.write_opt_i64_le(.Some(std.i64.MIN + 1i64))?
+    ow.write_opt_decimal64(.None)?
+    ow.write_opt_decimal64(.Some(Decimal64 { mantissa: std.i64.MAX, exponent: -9i8 }))?
+
+    let owire: Vec<u8> = ow.into_vec()
+    // Verify raw null bytes for opt_u8 (0xFF) and opt_decimal64 (i64.MIN = 00..00 80)
+    assert owire[0] == 0xFFu8
+    let dec_none_off: u64 = owire.len() - 18
+    assert owire[dec_none_off] == 0x00u8
+    assert owire[dec_none_off + 7] == 0x80u8
+    assert owire[dec_none_off + 8] == 0x00u8
+
+    let or: SbeReader = SbeReader.new(owire)
+    assert or.read_opt_u8()? == .None
+    assert or.read_opt_u8()? == .Some(0u8)
+    assert or.read_opt_u8()? == .Some(254u8)
+    assert or.read_opt_i8()? == .None
+    assert or.read_opt_i8()? == .Some(-127i8)
+    assert or.read_opt_i8()? == .Some(127i8)
+    assert or.read_opt_u16_le()? == .None
+    assert or.read_opt_u16_le()? == .Some(65_534u16)
+    assert or.read_opt_i16_le()? == .None
+    assert or.read_opt_i16_le()? == .Some(-32_767i16)
+    assert or.read_opt_u32_le()? == .None
+    assert or.read_opt_u32_le()? == .Some(std.u32.MAX - 1u32)
+    assert or.read_opt_i32_le()? == .None
+    assert or.read_opt_i32_le()? == .Some(std.i32.MIN + 1i32)
+    assert or.read_opt_u64_le()? == .None
+    assert or.read_opt_u64_le()? == .Some(std.u64.MAX - 1u64)
+    assert or.read_opt_i64_le()? == .None
+    assert or.read_opt_i64_le()? == .Some(std.i64.MIN + 1i64)
+    assert or.read_opt_decimal64()? == .None
+    assert or.read_opt_decimal64()? == .Some(Decimal64 { mantissa: std.i64.MAX, exponent: -9i8 })
+    or.ensure_eof()?
+
+    // Encoding .Some(NULL_*) or Decimal64(NULL_I64, _) must be rejected with NullSentinelValue
+    let nw: SbeWriter = SbeWriter.new()
+    assert (try Decimal64.new(NULL_I64, -7i8)) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_u8(.Some(NULL_U8))) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_i8(.Some(NULL_I8))) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_u16_le(.Some(NULL_U16))) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_i16_le(.Some(NULL_I16))) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_u32_le(.Some(NULL_U32))) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_i32_le(.Some(NULL_I32))) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_u64_le(.Some(NULL_U64))) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_i64_le(.Some(NULL_I64))) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_decimal64(Decimal64 { mantissa: NULL_I64, exponent: -2i8 })) == .Err(Error.NullSentinelValue)
+    assert (try nw.write_opt_decimal64(.Some(Decimal64 { mantissa: NULL_I64, exponent: -2i8 }))) == .Err(Error.NullSentinelValue)
+    assert nw.len() == 0
+
+    // Required read_decimal64 rejects wire mantissa == NULL_I64; read_opt_decimal64 accepts any exponent byte
+    let dw: SbeWriter = SbeWriter.new()
+    dw.write_i64_le(NULL_I64)
+    dw.write_i8(-9i8)
+    let dwire: Vec<u8> = dw.into_vec()
+    let dr1: SbeReader = SbeReader.new(dwire)
+    assert (try dr1.read_decimal64()) == .Err(Error.NullSentinelValue)
+    let dr2: SbeReader = SbeReader.new(dwire)
+    assert dr2.read_opt_decimal64()? == .None
+
+    // Truncated reads at every primitive width
+    let empty: [u8; 0] = []
+    let r0: SbeReader = SbeReader.new(empty)
+    assert (try r0.read_u8()) == .Err(Error.Truncated)
+    assert (try r0.read_i8()) == .Err(Error.Truncated)
+    let b1: [u8; 1] = [1u8]
+    let r1: SbeReader = SbeReader.new(b1)
+    assert (try r1.read_u16_le()) == .Err(Error.Truncated)
+    assert (try r1.read_i16_le()) == .Err(Error.Truncated)
+    let b3: [u8; 3] = [1u8, 2u8, 3u8]
+    let r3: SbeReader = SbeReader.new(b3)
+    assert (try r3.read_u32_le()) == .Err(Error.Truncated)
+    assert (try r3.read_i32_le()) == .Err(Error.Truncated)
+    let b7: [u8; 7] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8]
+    let r7: SbeReader = SbeReader.new(b7)
+    assert (try r7.read_u64_le()) == .Err(Error.Truncated)
+    assert (try r7.read_i64_le()) == .Err(Error.Truncated)
+    let b8: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    let r8: SbeReader = SbeReader.new(b8)
+    assert (try r8.read_decimal64()) == .Err(Error.Truncated)
+}
+
+// =============================================================================
+// 2. Fixed ASCII, VarData (u16/u32), Headers, Groups, and Block Cursor Safety
+// =============================================================================
+
+test "fixed ASCII right-null padding, VarData u16/u32 bounds, headers, groups, and cursor ops" {
+    // Fixed ASCII: empty, partial, exact full width, printable bounds 0x20 (' ') and 0x7E ('~')
+    let fw: SbeWriter = SbeWriter.new()
+    fw.write_fixed_ascii("", 4)?
+    fw.write_fixed_ascii("AB", 4)?
+    fw.write_fixed_ascii(" ~!Z", 4)?
+    let fwire: Vec<u8> = fw.into_vec()
+    assert fwire.len() == 12
+    assert fwire[0] == 0u8 && fwire[3] == 0u8
+    assert fwire[4] == 'A' && fwire[5] == 'B' && fwire[6] == 0u8 && fwire[7] == 0u8
+    assert fwire[8] == 0x20u8 && fwire[9] == 0x7Eu8
+
+    let fr: SbeReader = SbeReader.new(fwire)
+    assert fr.read_fixed_ascii(4)? == ""
+    assert fr.read_fixed_ascii(4)? == "AB"
+    assert fr.read_fixed_ascii(4)? == " ~!Z"
+    fr.ensure_eof()?
+
+    // Fixed ASCII write rejections: too long, control char (< 0x20), DEL (0x7F), non-ASCII (>= 0x80)
+    let fw_bad: SbeWriter = SbeWriter.new()
+    assert (try fw_bad.write_fixed_ascii("ABCDE", 4)) == .Err(Error.FixedAsciiTooLong)
+    assert (try fw_bad.write_fixed_ascii("A\nB", 4)) == .Err(Error.InvalidAscii)
+    let del_bytes: [u8; 1] = [0x7Fu8]
+    let del_str: str = match try std.bytes.to_str(del_bytes) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            "unreachable"
+        }
+    }
+    assert (try fw_bad.write_fixed_ascii(del_str, 4)) == .Err(Error.InvalidAscii)
+    assert (try fw_bad.write_fixed_ascii("€", 4)) == .Err(Error.InvalidAscii)
+
+    // Fixed ASCII read rejections: non-zero byte after NUL, control byte 0x1F, DEL 0x7F, high byte 0x80, truncated
+    let bad_after_nul: [u8; 4] = ['A', 0u8, 'B', 0u8]
+    let r_an: SbeReader = SbeReader.new(bad_after_nul)
+    assert (try r_an.read_fixed_ascii(4)) == .Err(Error.InvalidAscii)
+    let bad_ctrl: [u8; 4] = ['A', 0x1Fu8, 0u8, 0u8]
+    let r_ct: SbeReader = SbeReader.new(bad_ctrl)
+    assert (try r_ct.read_fixed_ascii(4)) == .Err(Error.InvalidAscii)
+    let bad_del: [u8; 4] = ['A', 0x7Fu8, 0u8, 0u8]
+    let r_dl: SbeReader = SbeReader.new(bad_del)
+    assert (try r_dl.read_fixed_ascii(4)) == .Err(Error.InvalidAscii)
+    let bad_hi: [u8; 4] = ['A', 0x80u8, 0u8, 0u8]
+    let r_hi: SbeReader = SbeReader.new(bad_hi)
+    assert (try r_hi.read_fixed_ascii(4)) == .Err(Error.InvalidAscii)
+    let r_tr: SbeReader = SbeReader.new(bad_hi[0..3])
+    assert (try r_tr.read_fixed_ascii(4)) == .Err(Error.Truncated)
+
+    // VarData u16 and u32: empty, UTF-8, raw binary, exact MAX_VAR_DATA_LEN boundary, OOB & invalid UTF-8
+    let vw: SbeWriter = SbeWriter.new()
+    vw.write_var_data_str(VarDataLengthWidth.U16, "")?
+    vw.write_var_data_str(VarDataLengthWidth.U16, "reject: €100")?
+    let raw_bin: [u8; 4] = [0x00u8, 0xFFu8, 0x80u8, 0x01u8]
+    vw.write_var_data_bytes(VarDataLengthWidth.U32, raw_bin)?
+    vw.write_var_data_str(VarDataLengthWidth.U32, "u32-utf8")?
+    let vwire: Vec<u8> = vw.into_vec()
+    let vr: SbeReader = SbeReader.new(vwire)
+    assert vr.read_var_data_str(VarDataLengthWidth.U16)? == ""
+    assert vr.read_var_data_str(VarDataLengthWidth.U16)? == "reject: €100"
+    let dec_bin: Vec<u8> = vr.read_var_data_bytes(VarDataLengthWidth.U32)?
+    assert dec_bin.len() == 4 && dec_bin[0] == 0x00u8 && dec_bin[1] == 0xFFu8 && dec_bin[2] == 0x80u8 && dec_bin[3] == 0x01u8
+    assert vr.read_var_data_str(VarDataLengthWidth.U32)? == "u32-utf8"
+    vr.ensure_eof()?
+
+    // Exact MAX_VAR_DATA_LEN (65_535) succeeds; MAX_VAR_DATA_LEN + 1 (65_536) fails on both write and U32 read
+    let big_ok: std.bytes.Bytes = std.bytes.Bytes.with_capacity(MAX_VAR_DATA_LEN)
+    for _ in 0..MAX_VAR_DATA_LEN {
+        big_ok.push_byte('x')
+    }
+    let big_ok_vec: Vec<u8> = big_ok.into_vec()
+    let mw: SbeWriter = SbeWriter.new()
+    mw.write_var_data_bytes(VarDataLengthWidth.U16, big_ok_vec)?
+    let mwire: Vec<u8> = mw.into_vec()
+    let mr: SbeReader = SbeReader.new(mwire)
+    assert mr.read_var_data_bytes(VarDataLengthWidth.U16)?.len() == MAX_VAR_DATA_LEN
+
+    let too_big: Vec<u8> = big_ok_vec.clone()
+    too_big.push('y')
+    let mw2: SbeWriter = SbeWriter.new()
+    assert (try mw2.write_var_data_bytes(VarDataLengthWidth.U16, too_big)) == .Err(Error.VarDataLengthExceeded)
+    assert (try mw2.write_var_data_bytes(VarDataLengthWidth.U32, too_big)) == .Err(Error.VarDataLengthExceeded)
+
+    // U32 header claiming 65_536 bytes -> VarDataLengthExceeded; claiming 10 bytes with 3 present -> Truncated
+    let bw: SbeWriter = SbeWriter.new()
+    bw.write_u32_le(65_536u32)
+    let bwire: Vec<u8> = bw.into_vec()
+    let br: SbeReader = SbeReader.new(bwire)
+    assert (try br.read_var_data_header(VarDataLengthWidth.U32)) == .Err(Error.VarDataLengthExceeded)
+
+    let bw2: SbeWriter = SbeWriter.new()
+    bw2.write_u16_le(10u16)
+    bw2.write_u8('a')
+    bw2.write_u8('b')
+    bw2.write_u8('c')
+    let bwire2: Vec<u8> = bw2.into_vec()
+    let br2: SbeReader = SbeReader.new(bwire2)
+    assert (try br2.read_var_data_str(VarDataLengthWidth.U16)) == .Err(Error.Truncated)
+
+    // Invalid UTF-8 in VarData string -> InvalidUtf8
+    let bad_u8w: SbeWriter = SbeWriter.new()
+    bad_u8w.write_u16_le(2u16)
+    bad_u8w.write_u8(0xFFu8)
+    bad_u8w.write_u8(0xFEu8)
+    let bad_u8_wire: Vec<u8> = bad_u8w.into_vec()
+    let r_u8: SbeReader = SbeReader.new(bad_u8_wire)
+    assert (try r_u8.read_var_data_str(VarDataLengthWidth.U16)) == .Err(Error.InvalidUtf8)
+
+    // MessageHeader, GroupSizeEncoding, GroupSize8Encoding, acting_version / has_field_in_version
+    let hw: SbeWriter = SbeWriter.new()
+    let hdr_in: MessageHeader = MessageHeader {
+        block_length: 24u16,
+        template_id: 7u16,
+        schema_id: 3u16,
+        version: 2u16,
+    }
+    hw.write_message_header(hdr_in)
+    let g4_in: GroupSizeEncoding = GroupSizeEncoding {
+        block_length: 16u16,
+        num_in_group: 1024u16,
+    }
+    hw.write_group_header(g4_in)?
+    let g8_in: GroupSize8Encoding = GroupSize8Encoding {
+        block_length: 32u16,
+        num_in_group: 12u8,
+        num_groups: 1u8,
+        num_var_data_fields: 2u16,
+        reserved: 0x0044u16,
+    }
+    hw.write_group8_header(g8_in)
+    let hwire: Vec<u8> = hw.into_vec()
+    assert hwire.len() == SBE_MESSAGE_HEADER_LEN + SBE_GROUP_SIZE_LEN + SBE_GROUP_SIZE8_LEN
+
+    let hr: SbeReader = SbeReader.new(hwire)
+    assert hr.acting_block_length() == 0u16 && hr.acting_version() == 0u16
+    assert hr.read_message_header()? == hdr_in
+    assert hr.acting_block_length() == 24u16 && hr.acting_version() == 2u16
+    assert hr.has_field_in_version(1u16, 16u16)
+    assert hr.has_field_in_version(2u16, 24u16)
+    assert !hr.has_field_in_version(3u16, 24u16)
+    assert !hr.has_field_in_version(2u16, 25u16)
+    assert hr.read_group_header()? == g4_in
+    assert hr.read_group8_header()? == g8_in
+    hr.ensure_eof()?
+
+    // GroupSizeEncoding count > MAX_GROUP_ENTRIES rejected on both write and read
+    let gw_bad: SbeWriter = SbeWriter.new()
+    assert (try gw_bad.write_group_header(GroupSizeEncoding { block_length: 8u16, num_in_group: 1025u16 })) == .Err(Error.GroupCountExceeded)
+    let gbomb: SbeWriter = SbeWriter.new()
+    gbomb.write_u16_le(8u16)
+    gbomb.write_u16_le(1025u16)
+    let gbomb_wire: Vec<u8> = gbomb.into_vec()
+    let gr_bad: SbeReader = SbeReader.new(gbomb_wire)
+    assert (try gr_bad.read_group_header()) == .Err(Error.GroupCountExceeded)
+
+    // Block cursor safety: enter_block, finish_block, skip, ensure_eof
+    let blk: [u8; 6] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    let br_ok: SbeReader = SbeReader.new(blk)
+    assert (try br_ok.enter_block(3u16, 4u16)) == .Err(Error.BlockLengthTooSmall)
+    assert (try br_ok.enter_block(7u16, 4u16)) == .Err(Error.Truncated)
+    let bend: u64 = br_ok.enter_block(6u16, 4u16)?
+    assert bend == 6
+    let _ = br_ok.read_u32_le()?
+    assert (try br_ok.finish_block(3)) == .Err(Error.BlockLengthTooSmall)
+    assert (try br_ok.ensure_eof()) == .Err(Error.TrailingBytes)
+    br_ok.finish_block(bend)?
+    assert br_ok.pos() == 6
+    br_ok.finish_block(6)?
+    assert (try br_ok.skip(1)) == .Err(Error.Truncated)
+    assert (try br_ok.finish_block(7)) == .Err(Error.Truncated)
+}
+
+// =============================================================================
+// 3. All 3 Financial SBE Templates, Enum Coverage, Dispatch & Exact Truncation
+// =============================================================================
+
+test "all 3 SBE templates roundtrip, enum coverage, unified dispatch, multi-message scan, and truncation" {
+    // Verify all enum roundtrips + invalid enum wire byte rejection
+    for a in [MDUpdateAction.New, MDUpdateAction.Change, MDUpdateAction.Delete] {
+        assert MDUpdateAction.from_wire(a.to_wire())? == a
+    }
+    assert (try MDUpdateAction.from_wire(3u8)) == .Err(Error.InvalidEnumValue)
+    assert (try MDUpdateAction.from_wire(255u8)) == .Err(Error.InvalidEnumValue)
+
+    for et in [MDEntryType.Bid, MDEntryType.Offer] {
+        assert MDEntryType.from_wire(et.to_wire())? == et
+    }
+    assert (try MDEntryType.from_wire('2')) == .Err(Error.InvalidEnumValue)
+
+    for s in [Side.Buy, Side.Sell] {
+        assert Side.from_wire(s.to_wire())? == s
+    }
+    assert (try Side.from_wire(0u8)) == .Err(Error.InvalidEnumValue)
+    assert (try Side.from_wire(3u8)) == .Err(Error.InvalidEnumValue)
+
+    for ot in [OrdType.Market, OrdType.Limit] {
+        assert OrdType.from_wire(ot.to_wire())? == ot
+    }
+    assert (try OrdType.from_wire(0u8)) == .Err(Error.InvalidEnumValue)
+
+    for tif in [TimeInForce.Day, TimeInForce.Gtc, TimeInForce.Ioc, TimeInForce.Fok] {
+        assert TimeInForce.from_wire(tif.to_wire())? == tif
+    }
+    assert (try TimeInForce.from_wire(2u8)) == .Err(Error.InvalidEnumValue)
+
+    for xt in [ExecType.New, ExecType.Canceled, ExecType.Trade, ExecType.Rejected] {
+        assert ExecType.from_wire(xt.to_wire())? == xt
+    }
+    assert (try ExecType.from_wire('1')) == .Err(Error.InvalidEnumValue)
+
+    for os in [OrdStatus.New, OrdStatus.PartiallyFilled, OrdStatus.Filled, OrdStatus.Canceled, OrdStatus.Rejected] {
+        assert OrdStatus.from_wire(os.to_wire())? == os
+    }
+    assert (try OrdStatus.from_wire('3')) == .Err(Error.InvalidEnumValue)
+
+    // Template 1: MDIncrementalRefreshBook
+    let md: MDIncrementalRefreshBook = sample_md_book()
+    let md_wire: Vec<u8> = encode_md_incremental_refresh(md)?
+    assert md_wire.len() == SBE_MESSAGE_HEADER_LEN + MD_BOOK_BLOCK_LENGTH.to_u64() + SBE_GROUP_SIZE8_LEN + 3 * MD_ENTRY_BLOCK_LENGTH.to_u64()
+    assert decode_md_incremental_refresh(md_wire)? == md
+    assert decode_sbe_message(md_wire)? == SbeMessage.MDIncrementalRefreshBook(md.clone())
+    assert encode_sbe_message(SbeMessage.MDIncrementalRefreshBook(md.clone()))? == md_wire
+
+    // Template 2: NewOrderSingleSbe (Limit with price + Market without price)
+    let nos: NewOrderSingleSbe = sample_nos()
+    let nos_wire: Vec<u8> = encode_new_order_single(nos)?
+    assert nos_wire.len() == SBE_MESSAGE_HEADER_LEN + NEW_ORDER_SINGLE_BLOCK_LENGTH.to_u64() + 2 + nos.text.len()
+    assert decode_new_order_single(nos_wire)? == nos
+    assert decode_sbe_message(nos_wire)? == SbeMessage.NewOrderSingle(nos.clone())
+    assert encode_sbe_message(SbeMessage.NewOrderSingle(nos.clone()))? == nos_wire
+
+    let nos_mkt: NewOrderSingleSbe = NewOrderSingleSbe {
+        cl_ord_id: "MKT-1",
+        account: "ACC-2",
+        security_id: 99i32,
+        side: Side.Sell,
+        ord_type: OrdType.Market,
+        time_in_force: TimeInForce.Ioc,
+        order_qty: 10u32,
+        price: .None,
+        transact_time_ns: 123u64,
+        text: "",
+    }
+    assert decode_new_order_single(encode_new_order_single(nos_mkt)?)? == nos_mkt
+
+    // Template 3: ExecutionReportSbe (Trade with fills + Rejected with reject_reason & no fills)
+    let er: ExecutionReportSbe = sample_exec_report()
+    let er_wire: Vec<u8> = encode_execution_report(er)?
+    assert er_wire.len() == SBE_MESSAGE_HEADER_LEN + EXECUTION_REPORT_BLOCK_LENGTH.to_u64() + SBE_GROUP_SIZE_LEN + 2 * FILL_ENTRY_BLOCK_LENGTH.to_u64() + 2
+    assert decode_execution_report(er_wire)? == er
+    assert decode_sbe_message(er_wire)? == SbeMessage.ExecutionReport(er.clone())
+    assert encode_sbe_message(SbeMessage.ExecutionReport(er.clone()))? == er_wire
+
+    let er_rej: ExecutionReportSbe = ExecutionReportSbe {
+        order_id: 1u64,
+        exec_id: 2u64,
+        cl_ord_id: "REJ-1",
+        security_id: 42001i32,
+        side: Side.Buy,
+        exec_type: ExecType.Rejected,
+        ord_status: OrdStatus.Rejected,
+        last_qty: 0u32,
+        leaves_qty: 0u32,
+        cum_qty: 0u32,
+        last_px: .None,
+        transact_time_ns: 456u64,
+        fills: [],
+        reject_reason: "price band exceeded",
+    }
+    assert decode_execution_report(encode_execution_report(er_rej)?)? == er_rej
+
+    // Exact prefix truncation at EVERY offset 0..len for all 3 templates -> Truncated
+    for cut in 0..md_wire.len() {
+        assert (try decode_md_incremental_refresh(md_wire[0..cut])) == .Err(Error.Truncated)
+    }
+    for cut in 0..nos_wire.len() {
+        assert (try decode_new_order_single(nos_wire[0..cut])) == .Err(Error.Truncated)
+    }
+    for cut in 0..er_wire.len() {
+        assert (try decode_execution_report(er_wire[0..cut])) == .Err(Error.Truncated)
+    }
+
+    // Strict mode rejects trailing bytes; non-strict multi-message stream decoding consumes exact frames
+    let stream_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(md_wire.len() + nos_wire.len() + er_wire.len())
+    stream_b.push_bytes(md_wire)
+    stream_b.push_bytes(nos_wire)
+    stream_b.push_bytes(er_wire)
+    let stream: Vec<u8> = stream_b.into_vec()
+
+    assert (try decode_md_incremental_refresh(stream)) == .Err(Error.TrailingBytes)
+    assert (try decode_sbe_message(stream)) == .Err(Error.TrailingBytes)
+
+    let (m1, n1): (SbeMessage, u64) = decode_sbe_message_with_options(stream, false)?
+    assert m1 == SbeMessage.MDIncrementalRefreshBook(md.clone()) && n1 == md_wire.len()
+    let (m2, n2): (SbeMessage, u64) = decode_sbe_message_with_options(stream[n1..stream.len()], false)?
+    assert m2 == SbeMessage.NewOrderSingle(nos.clone()) && n2 == nos_wire.len()
+    let (m3, n3): (SbeMessage, u64) = decode_sbe_message_with_options(stream[n1 + n2..stream.len()], true)?
+    assert m3 == SbeMessage.ExecutionReport(er.clone()) && n3 == er_wire.len()
+
+    // Trailing byte on direct NOS and ExecutionReport decoders
+    let nos_trail: Vec<u8> = nos_wire.clone()
+    nos_trail.push(0u8)
+    assert (try decode_new_order_single(nos_trail)) == .Err(Error.TrailingBytes)
+    let er_trail: Vec<u8> = er_wire.clone()
+    er_trail.push(0u8)
+    assert (try decode_execution_report(er_trail)) == .Err(Error.TrailingBytes)
+
+    // Schema mismatch and template mismatch across all decoders
+    let bad_schema: Vec<u8> = md_wire.clone()
+    bad_schema[4] = 9u8 // schema_id low byte = 9
+    assert (try decode_md_incremental_refresh(bad_schema)) == .Err(Error.SchemaMismatch)
+    assert (try decode_sbe_message(bad_schema)) == .Err(Error.SchemaMismatch)
+
+    let bad_schema_nos: Vec<u8> = nos_wire.clone()
+    bad_schema_nos[4] = 2u8
+    assert (try decode_new_order_single(bad_schema_nos)) == .Err(Error.SchemaMismatch)
+
+    let bad_schema_er: Vec<u8> = er_wire.clone()
+    bad_schema_er[4] = 0u8
+    assert (try decode_execution_report(bad_schema_er)) == .Err(Error.SchemaMismatch)
+
+    assert (try decode_md_incremental_refresh(nos_wire)) == .Err(Error.UnknownTemplate)
+    assert (try decode_new_order_single(er_wire)) == .Err(Error.UnknownTemplate)
+    assert (try decode_execution_report(md_wire)) == .Err(Error.UnknownTemplate)
+
+    let bad_tmpl: Vec<u8> = md_wire.clone()
+    bad_tmpl[2] = 99u8 // template_id = 99
+    assert (try decode_sbe_message(bad_tmpl)) == .Err(Error.UnknownTemplate)
+
+    // Exact repeating-group count caps on encode (255 ok / 256 fail for MD; 1024 ok / 1025 fail for ER)
+    let e0: MDEntry = md.entries[0]
+    let md_255_entries: Vec<MDEntry> = Vec.with_capacity(255)
+    for _ in 0..255 {
+        md_255_entries.push(e0)
+    }
+    let md_255_wire: Vec<u8> = encode_md_incremental_refresh(MDIncrementalRefreshBook {
+        transact_time_ns: 1u64,
+        match_event_indicator: 0u8,
+        entries: md_255_entries,
+    })?
+    assert decode_md_incremental_refresh(md_255_wire)?.entries.len() == 255
+
+    let md_256_entries: Vec<MDEntry> = Vec.with_capacity(256)
+    for _ in 0..256 {
+        md_256_entries.push(e0)
+    }
+    assert (try encode_md_incremental_refresh(MDIncrementalRefreshBook {
+        transact_time_ns: 1u64,
+        match_event_indicator: 0u8,
+        entries: md_256_entries,
+    })) == .Err(Error.GroupCountExceeded)
+
+    let f0: FillEntry = er.fills[0]
+    let fills_1024: Vec<FillEntry> = Vec.with_capacity(1024)
+    for _ in 0..1024 {
+        fills_1024.push(f0)
+    }
+    let er_1024_wire: Vec<u8> = encode_execution_report(ExecutionReportSbe {
+        order_id: 1u64,
+        exec_id: 2u64,
+        cl_ord_id: "BULK-1024",
+        security_id: 1i32,
+        side: Side.Buy,
+        exec_type: ExecType.Trade,
+        ord_status: OrdStatus.Filled,
+        last_qty: 1u32,
+        leaves_qty: 0u32,
+        cum_qty: 1024u32,
+        last_px: .None,
+        transact_time_ns: 10u64,
+        fills: fills_1024,
+        reject_reason: "",
+    })?
+    assert decode_execution_report(er_1024_wire)?.fills.len() == 1024
+
+    let fills_1025: Vec<FillEntry> = Vec.with_capacity(1025)
+    for _ in 0..1025 {
+        fills_1025.push(f0)
+    }
+    assert (try encode_execution_report(ExecutionReportSbe {
+        order_id: 1u64,
+        exec_id: 2u64,
+        cl_ord_id: "BULK-1025",
+        security_id: 1i32,
+        side: Side.Buy,
+        exec_type: ExecType.Trade,
+        ord_status: OrdStatus.Filled,
+        last_qty: 1u32,
+        leaves_qty: 0u32,
+        cum_qty: 1025u32,
+        last_px: .None,
+        transact_time_ns: 10u64,
+        fills: fills_1025,
+        reject_reason: "",
+    })) == .Err(Error.GroupCountExceeded)
+}
+
+// =============================================================================
+// 4. Schema-Evolution Forward-Compatibility & Security Bomb Rejection Tests
+// =============================================================================
+
+test "schema evolution skips unknown root and group-entry bytes, and rejects bombs and under-sized blocks" {
+    // 4a. v2 MDIncrementalRefreshBook: +8 unknown root bytes AND +8 unknown bytes per repeating-group entry
+    let md_expected: MDIncrementalRefreshBook = sample_md_book()
+    let w1: SbeWriter = SbeWriter.new()
+    w1.write_message_header(MessageHeader {
+        block_length: MD_BOOK_BLOCK_LENGTH + 8u16,
+        template_id: TEMPLATE_MD_INCREMENTAL_REFRESH_BOOK,
+        schema_id: SBE_SCHEMA_ID,
+        version: 2u16,
+    })
+    w1.write_u64_le(md_expected.transact_time_ns)
+    w1.write_u8(md_expected.match_event_indicator)
+    w1.write_u64_le(0xDEAD_BEEF_CAFE_BABEu64) // unknown v2 root field
+    w1.write_group8_header(GroupSize8Encoding {
+        block_length: MD_ENTRY_BLOCK_LENGTH + 8u16,
+        num_in_group: md_expected.entries.len().to_u8(),
+        num_groups: 0u8,
+        num_var_data_fields: 0u16,
+        reserved: 0u16,
+    })
+    for entry in md_expected.entries {
+        w1.write_opt_decimal64(entry.price)?
+        w1.write_opt_i32_le(entry.size)?
+        w1.write_i32_le(entry.security_id)
+        w1.write_u32_le(entry.rpt_seq)
+        w1.write_opt_i32_le(entry.num_orders)?
+        w1.write_u8(entry.price_level)
+        w1.write_u8(entry.update_action.to_wire())
+        w1.write_u8(entry.entry_type.to_wire())
+        w1.write_u64_le(0x1122_3344_5566_7788u64) // unknown v2 entry extension
+    }
+    let v2_md_wire: Vec<u8> = w1.into_vec()
+    assert decode_md_incremental_refresh(v2_md_wire)? == md_expected
+    assert decode_sbe_message(v2_md_wire)? == SbeMessage.MDIncrementalRefreshBook(md_expected.clone())
+
+    // 4b. v2 NewOrderSingleSbe: +12 unknown root bytes before VarData text
+    let nos_expected: NewOrderSingleSbe = sample_nos()
+    let w2: SbeWriter = SbeWriter.new()
+    w2.write_message_header(MessageHeader {
+        block_length: NEW_ORDER_SINGLE_BLOCK_LENGTH + 12u16,
+        template_id: TEMPLATE_NEW_ORDER_SINGLE,
+        schema_id: SBE_SCHEMA_ID,
+        version: 2u16,
+    })
+    w2.write_fixed_ascii(nos_expected.cl_ord_id, CL_ORD_ID_LEN)?
+    w2.write_fixed_ascii(nos_expected.account, ACCOUNT_LEN)?
+    w2.write_i32_le(nos_expected.security_id)
+    w2.write_u8(nos_expected.side.to_wire())
+    w2.write_u8(nos_expected.ord_type.to_wire())
+    w2.write_u8(nos_expected.time_in_force.to_wire())
+    w2.write_u32_le(nos_expected.order_qty)
+    w2.write_opt_decimal64(nos_expected.price)?
+    w2.write_u64_le(nos_expected.transact_time_ns)
+    w2.write_u64_le(0xAAAA_BBBB_CCCC_DDDDu64) // unknown v2 root bytes 1..8
+    w2.write_u32_le(0x1234_5678u32) // unknown v2 root bytes 9..12
+    w2.write_var_data_str(VarDataLengthWidth.U16, nos_expected.text)?
+    let v2_nos_wire: Vec<u8> = w2.into_vec()
+    assert decode_new_order_single(v2_nos_wire)? == nos_expected
+
+    // 4c. v2 ExecutionReportSbe: +16 unknown root bytes AND +8 unknown bytes per NoFills entry before VarData
+    let er_expected: ExecutionReportSbe = ExecutionReportSbe {
+        order_id: 100u64,
+        exec_id: 200u64,
+        cl_ord_id: "V2-EXEC",
+        security_id: 77i32,
+        side: Side.Buy,
+        exec_type: ExecType.Trade,
+        ord_status: OrdStatus.PartiallyFilled,
+        last_qty: 50u32,
+        leaves_qty: 50u32,
+        cum_qty: 50u32,
+        last_px: .Some(Decimal64 { mantissa: 10_000i64, exponent: -2i8 }),
+        transact_time_ns: 9_999u64,
+        fills: [
+            FillEntry { fill_px: Decimal64 { mantissa: 10_000i64, exponent: -2i8 }, fill_qty: 50u32, fill_exec_id: 501u64 },
+        ],
+        reject_reason: "v2-meta-ok",
+    }
+    let w3: SbeWriter = SbeWriter.new()
+    w3.write_message_header(MessageHeader {
+        block_length: EXECUTION_REPORT_BLOCK_LENGTH + 16u16,
+        template_id: TEMPLATE_EXECUTION_REPORT,
+        schema_id: SBE_SCHEMA_ID,
+        version: 2u16,
+    })
+    w3.write_u64_le(er_expected.order_id)
+    w3.write_u64_le(er_expected.exec_id)
+    w3.write_fixed_ascii(er_expected.cl_ord_id, CL_ORD_ID_LEN)?
+    w3.write_i32_le(er_expected.security_id)
+    w3.write_u8(er_expected.side.to_wire())
+    w3.write_u8(er_expected.exec_type.to_wire())
+    w3.write_u8(er_expected.ord_status.to_wire())
+    w3.write_u32_le(er_expected.last_qty)
+    w3.write_u32_le(er_expected.leaves_qty)
+    w3.write_u32_le(er_expected.cum_qty)
+    w3.write_opt_decimal64(er_expected.last_px)?
+    w3.write_u64_le(er_expected.transact_time_ns)
+    w3.write_zeros(16) // unknown v2 root extension
+    w3.write_group_header(GroupSizeEncoding {
+        block_length: FILL_ENTRY_BLOCK_LENGTH + 8u16,
+        num_in_group: 1u16,
+    })?
+    w3.write_decimal64(er_expected.fills[0].fill_px)?
+    w3.write_u32_le(er_expected.fills[0].fill_qty)
+    w3.write_u64_le(er_expected.fills[0].fill_exec_id)
+    w3.write_u64_le(0xFACE_FEED_0000_0001u64) // unknown v2 fill extension
+    w3.write_var_data_str(VarDataLengthWidth.U16, er_expected.reject_reason)?
+    let v2_er_wire: Vec<u8> = w3.into_vec()
+    assert decode_execution_report(v2_er_wire)? == er_expected
+    assert decode_sbe_message(v2_er_wire)? == SbeMessage.ExecutionReport(er_expected.clone())
+
+    // 4d. Under-sized root blocks and under-sized group entry blocks (even with 0 entries!)
+    let md_small_root: Vec<u8> = encode_md_incremental_refresh(md_expected)?
+    md_small_root[0] = (MD_BOOK_BLOCK_LENGTH - 1u16).to_u8()
+    assert (try decode_md_incremental_refresh(md_small_root)) == .Err(Error.BlockLengthTooSmall)
+
+    let nos_small_root: Vec<u8> = encode_new_order_single(nos_expected)?
+    nos_small_root[0] = (NEW_ORDER_SINGLE_BLOCK_LENGTH - 1u16).to_u8()
+    assert (try decode_new_order_single(nos_small_root)) == .Err(Error.BlockLengthTooSmall)
+
+    let er_small_root: Vec<u8> = encode_execution_report(er_expected)?
+    er_small_root[0] = (EXECUTION_REPORT_BLOCK_LENGTH - 1u16).to_u8()
+    assert (try decode_execution_report(er_small_root)) == .Err(Error.BlockLengthTooSmall)
+
+    // Group block_length too small even when num_in_group == 0
+    let w_md_sg: SbeWriter = SbeWriter.new()
+    w_md_sg.write_message_header(MessageHeader {
+        block_length: MD_BOOK_BLOCK_LENGTH,
+        template_id: TEMPLATE_MD_INCREMENTAL_REFRESH_BOOK,
+        schema_id: SBE_SCHEMA_ID,
+        version: SBE_SCHEMA_VERSION,
+    })
+    w_md_sg.write_u64_le(1u64)
+    w_md_sg.write_u8(0u8)
+    w_md_sg.write_group8_header(GroupSize8Encoding {
+        block_length: MD_ENTRY_BLOCK_LENGTH - 1u16,
+        num_in_group: 0u8,
+        num_groups: 0u8,
+        num_var_data_fields: 0u16,
+        reserved: 0u16,
+    })
+    assert (try decode_md_incremental_refresh(w_md_sg.into_vec())) == .Err(Error.BlockLengthTooSmall)
+
+    let w_er_sg: SbeWriter = SbeWriter.new()
+    w_er_sg.write_message_header(MessageHeader {
+        block_length: EXECUTION_REPORT_BLOCK_LENGTH,
+        template_id: TEMPLATE_EXECUTION_REPORT,
+        schema_id: SBE_SCHEMA_ID,
+        version: SBE_SCHEMA_VERSION,
+    })
+    w_er_sg.write_zeros(EXECUTION_REPORT_BLOCK_LENGTH.to_u64())
+    // Fix enum bytes at offsets 40 (side=1), 41 (exec_type='0'), 42 (ord_status='0') inside root block
+    let er_sg_wire: Vec<u8> = w_er_sg.into_vec()
+    er_sg_wire[8 + 40] = Side.Buy.to_wire()
+    er_sg_wire[8 + 41] = ExecType.New.to_wire()
+    er_sg_wire[8 + 42] = OrdStatus.New.to_wire()
+    let er_sg_full: std.bytes.Bytes = std.bytes.Bytes.with_capacity(er_sg_wire.len() + 6)
+    er_sg_full.push_bytes(er_sg_wire)
+    er_sg_full.push_u16_le(FILL_ENTRY_BLOCK_LENGTH - 1u16)
+    er_sg_full.push_u16_le(0u16)
+    er_sg_full.push_u16_le(0u16)
+    assert (try decode_execution_report(er_sg_full.into_vec())) == .Err(Error.BlockLengthTooSmall)
+
+    // 4e. Group count bomb (num_in_group = 65_535 on tiny wire) -> GroupCountExceeded without allocation
+    let er_bomb: Vec<u8> = encode_execution_report(er_expected)?
+    let grp_off: u64 = SBE_MESSAGE_HEADER_LEN + EXECUTION_REPORT_BLOCK_LENGTH.to_u64()
+    er_bomb[grp_off + 2] = 0xFFu8
+    er_bomb[grp_off + 3] = 0xFFu8
+    assert (try decode_execution_report(er_bomb)) == .Err(Error.GroupCountExceeded)
+
+    // Group declaring more entries than remaining wire bytes -> Truncated
+    let er_short: Vec<u8> = encode_execution_report(er_expected)?
+    er_short[grp_off + 2] = 100u8
+    er_short[grp_off + 3] = 0u8
+    assert (try decode_execution_report(er_short)) == .Err(Error.Truncated)
+
+    // MD group declaring 50 entries when only 3 present -> Truncated
+    let md_short: Vec<u8> = encode_md_incremental_refresh(md_expected)?
+    md_short[SBE_MESSAGE_HEADER_LEN + MD_BOOK_BLOCK_LENGTH.to_u64() + 2] = 50u8
+    assert (try decode_md_incremental_refresh(md_short)) == .Err(Error.Truncated)
+
+    // VarData OOB length on NewOrderSingleSbe -> Truncated
+    let nos_oob: Vec<u8> = encode_new_order_single(nos_expected)?
+    let vd_off: u64 = SBE_MESSAGE_HEADER_LEN + NEW_ORDER_SINGLE_BLOCK_LENGTH.to_u64()
+    nos_oob[vd_off] = 0xE8u8 // 1000 LE = 0x03E8
+    nos_oob[vd_off + 1] = 0x03u8
+    assert (try decode_new_order_single(nos_oob)) == .Err(Error.Truncated)
+}
+
+// =============================================================================
+// 5. Seeded Structure-Aware & Random Fuzz Test
+// =============================================================================
+
+test "seeded fuzz: roundtrips, schema-evolution extensions, mutations, and random bytes never trap" (seed: u64, mut t: std.Tape) {
+    for _ in 0..24 {
+        let wire: Vec<u8> = match t.pick(3) {
+            0 => {
+                let n: u64 = t.pick(8)
+                let entries: Vec<MDEntry> = Vec.with_capacity(n)
+                for j in 0..n {
+                    let px: Option<Decimal64> = if t.pick(3) == 0 {
+                        .None
+                    } else {
+                        .Some(Decimal64 {
+                            mantissa: (t.pick(1_000_000)).to_i64() - 500_000i64,
+                            exponent: -7i8,
+                        })
+                    }
+                    let sz: Option<i32> = if t.pick(4) == 0 { .None } else { .Some((t.pick(5000)).to_i32()) }
+                    let no: Option<i32> = if t.pick(4) == 0 { .None } else { .Some((t.pick(500)).to_i32()) }
+                    let ua: MDUpdateAction = match t.pick(3) {
+                        0 => MDUpdateAction.New
+                        1 => MDUpdateAction.Change
+                        _ => MDUpdateAction.Delete
+                    }
+                    let et: MDEntryType = if t.pick(2) == 0 { MDEntryType.Bid } else { MDEntryType.Offer }
+                    entries.push(MDEntry {
+                        price: px,
+                        size: sz,
+                        security_id: (t.pick(100_000)).to_i32() - 50_000i32,
+                        rpt_seq: (j + 1).to_u32(),
+                        num_orders: no,
+                        price_level: (t.pick(10) + 1).to_u8(),
+                        update_action: ua,
+                        entry_type: et,
+                    })
+                }
+                let md: MDIncrementalRefreshBook = MDIncrementalRefreshBook {
+                    transact_time_ns: t.pick(1_000_000_000),
+                    match_event_indicator: t.pick(256).to_u8(),
+                    entries,
+                }
+                let w: Vec<u8> = encode_md_incremental_refresh(md)?
+                assert decode_md_incremental_refresh(w)? == md
+                assert decode_sbe_message(w)? == SbeMessage.MDIncrementalRefreshBook(md)
+                w
+            }
+            1 => {
+                let tif: TimeInForce = match t.pick(4) {
+                    0 => TimeInForce.Day
+                    1 => TimeInForce.Gtc
+                    2 => TimeInForce.Ioc
+                    _ => TimeInForce.Fok
+                }
+                let nos: NewOrderSingleSbe = NewOrderSingleSbe {
+                    cl_ord_id: "FUZZ-ORD-01",
+                    account: "FUZZ-ACC",
+                    security_id: (t.pick(50_000)).to_i32(),
+                    side: if t.pick(2) == 0 { Side.Buy } else { Side.Sell },
+                    ord_type: if t.pick(2) == 0 { OrdType.Market } else { OrdType.Limit },
+                    time_in_force: tif,
+                    order_qty: (t.pick(10_000) + 1).to_u32(),
+                    price: if t.pick(2) == 0 { .None } else { .Some(Decimal64 { mantissa: (t.pick(100_000)).to_i64(), exponent: -4i8 }) },
+                    transact_time_ns: t.pick(1_000_000),
+                    text: if t.pick(2) == 0 { "" } else { "fuzz-note" },
+                }
+                let w: Vec<u8> = encode_new_order_single(nos)?
+                assert decode_new_order_single(w)? == nos
+                assert decode_sbe_message(w)? == SbeMessage.NewOrderSingle(nos)
+                w
+            }
+            _ => {
+                let nf: u64 = t.pick(6)
+                let fills: Vec<FillEntry> = Vec.with_capacity(nf)
+                for j in 0..nf {
+                    fills.push(FillEntry {
+                        fill_px: Decimal64 { mantissa: (t.pick(100_000) + 1).to_i64(), exponent: -4i8 },
+                        fill_qty: (t.pick(500) + 1).to_u32(),
+                        fill_exec_id: j + 100,
+                    })
+                }
+                let xt: ExecType = match t.pick(4) {
+                    0 => ExecType.New
+                    1 => ExecType.Canceled
+                    2 => ExecType.Trade
+                    _ => ExecType.Rejected
+                }
+                let os: OrdStatus = match t.pick(5) {
+                    0 => OrdStatus.New
+                    1 => OrdStatus.PartiallyFilled
+                    2 => OrdStatus.Filled
+                    3 => OrdStatus.Canceled
+                    _ => OrdStatus.Rejected
+                }
+                let er: ExecutionReportSbe = ExecutionReportSbe {
+                    order_id: t.pick(1_000_000),
+                    exec_id: t.pick(1_000_000),
+                    cl_ord_id: "FUZZ-ER-01",
+                    security_id: (t.pick(50_000)).to_i32(),
+                    side: if t.pick(2) == 0 { Side.Buy } else { Side.Sell },
+                    exec_type: xt,
+                    ord_status: os,
+                    last_qty: t.pick(500).to_u32(),
+                    leaves_qty: t.pick(500).to_u32(),
+                    cum_qty: t.pick(1000).to_u32(),
+                    last_px: if t.pick(2) == 0 { .None } else { .Some(Decimal64 { mantissa: (t.pick(100_000)).to_i64(), exponent: -4i8 }) },
+                    transact_time_ns: t.pick(1_000_000),
+                    fills,
+                    reject_reason: if t.pick(2) == 0 { "" } else { "risk-limit" },
+                }
+                let w: Vec<u8> = encode_execution_report(er)?
+                assert decode_execution_report(w)? == er
+                assert decode_sbe_message(w)? == SbeMessage.ExecutionReport(er)
+                w
+            }
+        }
+
+        // Prefix truncation must always fail cleanly (never trap)
+        let cut: u64 = t.pick(wire.len())
+        assert (try decode_sbe_message(wire[0..cut])).is_err()
+
+        // Single-byte random mutation must never trap
+        let mutated: Vec<u8> = wire.clone()
+        let flip_idx: u64 = t.pick(mutated.len())
+        mutated[flip_idx] = mutated[flip_idx] ^ (t.pick(255) + 1).to_u8()
+        let _ = try decode_sbe_message(mutated)
+
+        // Arbitrary random byte buffer must never trap across any decoder
+        let rlen: u64 = t.pick(128)
+        let rbuf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(rlen)
+        for _ in 0..rlen {
+            rbuf.push_byte(t.pick(256).to_u8())
+        }
+        let rvec: Vec<u8> = rbuf.into_vec()
+        let _ = try decode_sbe_message(rvec)
+        let _ = try decode_md_incremental_refresh(rvec)
+        let _ = try decode_new_order_single(rvec)
+        let _ = try decode_execution_report(rvec)
+    }
+    assert seed <= std.u64.MAX
+}

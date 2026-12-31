@@ -47,6 +47,25 @@ Reproduce all schema-evolution, CME wire-vector, and cross-language benchmark ch
 blood pkg add github:blood-finance/blood-sbe@v0.1.0 --name blood_sbe
 ```
 
+Or pin directly in `package.blood` with zero ambient capabilities:
+
+```blood
+deps: [
+    Dep {
+        name: "blood_sbe"
+        source: .Git {
+            url: "https://github.com/blood-finance/blood-sbe"
+            tag: "v0.1.0"
+        }
+        caps: []
+    }
+]
+```
+
+```sh
+blood pkg lock && blood map blood_sbe
+```
+
 ## Quick Example
 
 ```blood
@@ -123,7 +142,7 @@ See [bench/compare/README.md](bench/compare/README.md) for the reproducible Rust
 
 ## Contributing & Security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+See [AGENTS.md](AGENTS.md) (for coding agents & fast repo orientation), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
 
 ## License
 
